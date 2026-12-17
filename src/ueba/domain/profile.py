@@ -77,6 +77,22 @@ class UserProfile:
         return action in self.typical_actions
 
     @classmethod
+    def unknown(cls, user_id: str) -> UserProfile:
+        """A placeholder for a user the baseline says nothing about.
+
+        Every address, device and action of such a user counts as unseen, and
+        only the default office hours count as working time.
+        """
+        return cls(
+            user_id=user_id,
+            role=Role.EMPLOYEE,
+            typical_login_hours=(),
+            known_ips=(),
+            known_devices=(),
+            typical_actions=(),
+        )
+
+    @classmethod
     def from_dict(cls, data: dict[str, Any]) -> UserProfile:
         """Build a profile from a JSON or YAML mapping."""
         return cls(

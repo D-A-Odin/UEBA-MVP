@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 from ueba.generator.config import GeneratorConfig
 from ueba.generator.timeline import build_dataset, format_summary, summarize, write_dataset
+from ueba.pipeline.enrich import enrich_file
 
 DEFAULT_CONFIG = "configs/generator.yaml"
 DEFAULT_OUT = "data"
+DEFAULT_DATA = "data/dataset.jsonl"
+DEFAULT_BASELINE = "data/baseline.json"
+DEFAULT_ENRICHED = "data/enriched.jsonl"
 
 
 def _generate(args: argparse.Namespace) -> int:
@@ -18,6 +23,22 @@ def _generate(args: argparse.Namespace) -> int:
     paths = write_dataset(dataset, args.out)
     print(format_summary(summarize(dataset)))
     print("Written: " + ", ".join(str(path) for path in paths.values()))
+    return 0
+
+
+def _enrich(args: argparse.Namespace) -> int:
+    try:
+        written, report = enrich_file(args.data, args.baseline, args.out)
+    except FileNotFoundError as exc:
+        print(
+            f"File not found: {exc.filename}. Run 'python -m ueba generate' first.", file=sys.stderr
+        )
+        return 2
+    print(f"Enriched {written} events into {args.out}")
+    if report.rejected:
+        rejected = sum(report.rejected.values())
+        reasons = ", ".join(f"{reason}: {count}" for reason, count in report.rejected.most_common())
+        print(f"Rejected {rejected} of {report.total} records ({reasons})")
     return 0
 
 
@@ -37,6 +58,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     generate.add_argument("--seed", type=int, help="overrides the seed from the config")
     generate.set_defaults(handler=_generate)
+
+    enrich = commands.add_parser(
+        "enrich", help="normalise raw events and extract features (stage before scoring)"
+    )
+    enrich.add_argument(
+        "--data", default=DEFAULT_DATA, help=f"raw events (default: {DEFAULT_DATA})"
+    )
+    enrich.add_argument(
+        "--baseline", default=DEFAULT_BASELINE, help=f"user profiles (default: {DEFAULT_BASELINE})"
+    )
+    enrich.add_argument(
+        "--out", default=DEFAULT_ENRICHED, help=f"output file (default: {DEFAULT_ENRICHED})"
+    )
+    enrich.set_defaults(handler=_enrich)
     return parser
 
 

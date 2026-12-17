@@ -65,10 +65,16 @@ SERVICE_FIELDS: tuple[str, ...] = (
 )
 
 
-def _required_str(data: dict[str, Any], key: str) -> str:
-    value = data.get(key)
+def _invalid(key: str, requirement: str, value: Any) -> ValueError:
+    # Every validation error names its field first, so that a caller can group
+    # rejected events by field.
+    return ValueError(f"{key!r} must be {requirement}, got {value!r}")
+
+
+def _required_str(data: dict[str, Any], key: str, default: Any = None) -> str:
+    value = data.get(key, default)
     if not isinstance(value, str) or not value:
-        raise ValueError(f"{key!r} must be a non-empty string, got {value!r}")
+        raise _invalid(key, "a non-empty string", value)
     return value
 
 
@@ -77,30 +83,51 @@ def _optional_str(data: dict[str, Any], key: str) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str) or not value:
-        raise ValueError(f"{key!r} must be a non-empty string or null, got {value!r}")
+        raise _invalid(key, "a non-empty string or null", value)
     return value
 
 
-def _parse_timestamp(value: Any) -> datetime:
+def _optional_number(data: dict[str, Any], key: str, cast: type) -> Any:
+    value = data.get(key)
+    if value is None:
+        return None
+    try:
+        return cast(value)
+    except (TypeError, ValueError):
+        raise _invalid(key, "a number or null", value) from None
+
+
+def _enum(data: dict[str, Any], key: str, enum_cls: type, default: Any = None) -> Any:
+    value = data.get(key, default)
+    try:
+        return enum_cls(value)
+    except ValueError:
+        options = [member.value for member in enum_cls]
+        raise _invalid(key, f"one of {options}", value) from None
+
+
+def _parse_timestamp(data: dict[str, Any]) -> datetime:
+    value = data.get("timestamp")
     if isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(value)
-        except ValueError as exc:
-            raise ValueError(f"timestamp must be ISO 8601, got {value!r}") from exc
+        except ValueError:
+            raise _invalid("timestamp", "an ISO 8601 string", value) from None
     elif isinstance(value, datetime):
         parsed = value
     else:
-        raise ValueError(f"timestamp must be an ISO 8601 string, got {value!r}")
+        raise _invalid("timestamp", "an ISO 8601 string", value)
     if parsed.tzinfo is None:  # a timestamp without a zone is read as UTC
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
 
 
-def _parse_ip(value: Any) -> str:
+def _parse_ip(data: dict[str, Any]) -> str:
+    value = data.get("ip_address")
     try:
         return str(ipaddress.ip_address(value))
-    except ValueError as exc:
-        raise ValueError(f"ip_address must be a valid IP address, got {value!r}") from exc
+    except ValueError:
+        raise _invalid("ip_address", "a valid IP address", value) from None
 
 
 @dataclass(slots=True)
@@ -127,12 +154,23 @@ class SecurityEvent:
     generated_by: str = "ueba-generator"
 
     def __post_init__(self) -> None:
+        # Typed fields are checked here as well as in from_dict, so that an event
+        # built directly can never carry a value of the wrong kind.
+        for name, kind in (
+            ("event_type", EventType),
+            ("timestamp", datetime),
+            ("status", EventStatus),
+            ("label", Label),
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, kind):
+                raise _invalid(name, f"an instance of {kind.__name__}", value)
         if self.label is Label.ATTACK and not self.scenario_id:
-            raise ValueError("an attack event must reference a scenario via scenario_id")
+            raise _invalid("scenario_id", "set for every attack event", self.scenario_id)
         if self.expected_risk is not None and not 0.0 <= self.expected_risk <= 1.0:
-            raise ValueError(f"expected_risk must be in [0, 1], got {self.expected_risk!r}")
+            raise _invalid("expected_risk", "a number in [0, 1] or null", self.expected_risk)
         if self.size_bytes is not None and self.size_bytes < 0:
-            raise ValueError(f"size_bytes must be non-negative, got {self.size_bytes!r}")
+            raise _invalid("size_bytes", "non-negative or null", self.size_bytes)
 
     @property
     def observable(self) -> dict[str, Any]:
@@ -144,25 +182,24 @@ class SecurityEvent:
         """Build an event from a raw JSON object, validating every field.
 
         Unknown keys are ignored so that richer log sources do not break parsing.
+        Raises ValueError naming the offending field.
         """
-        raw_risk = data.get("expected_risk")
-        raw_size = data.get("size_bytes")
         return cls(
             event_id=_required_str(data, "event_id"),
             user_id=_required_str(data, "user_id"),
-            event_type=EventType(_required_str(data, "event_type")),
-            timestamp=_parse_timestamp(data.get("timestamp")),
-            ip_address=_parse_ip(data.get("ip_address")),
+            event_type=_enum(data, "event_type", EventType),
+            timestamp=_parse_timestamp(data),
+            ip_address=_parse_ip(data),
             device_id=_required_str(data, "device_id"),
             action=_required_str(data, "action"),
-            status=EventStatus(_required_str(data, "status")),
+            status=_enum(data, "status", EventStatus),
             resource=_optional_str(data, "resource"),
-            size_bytes=None if raw_size is None else int(raw_size),
-            label=Label(data.get("label", Label.NORMAL)),
+            size_bytes=_optional_number(data, "size_bytes", int),
+            label=_enum(data, "label", Label, Label.NORMAL),
             scenario_id=_optional_str(data, "scenario_id"),
             attack_type=_optional_str(data, "attack_type"),
-            expected_risk=None if raw_risk is None else float(raw_risk),
-            generated_by=data.get("generated_by") or "ueba-generator",
+            expected_risk=_optional_number(data, "expected_risk", float),
+            generated_by=_required_str(data, "generated_by", "ueba-generator"),
         )
 
     def to_dict(self) -> dict[str, Any]:
