@@ -44,15 +44,18 @@ def test_round_trip_keeps_json_types():
     assert data["role"] == "employee"
 
 
-@pytest.mark.parametrize(("ts", "expected"), [
-    (at(9), True),
-    (at(13), True),
-    (at(17, weekday=4), True),  # Friday
-    (at(8), False),  # before start
-    (at(18), False),  # end is exclusive
-    (at(12, weekday=5), False),  # Saturday
-    (at(3), False),
-])
+@pytest.mark.parametrize(
+    ("ts", "expected"),
+    [
+        (at(9), True),
+        (at(13), True),
+        (at(17, weekday=4), True),  # Friday
+        (at(8), False),  # before start
+        (at(18), False),  # end is exclusive
+        (at(12, weekday=5), False),  # Saturday
+        (at(3), False),
+    ],
+)
 def test_is_work_time(ts, expected):
     profile = UserProfile.from_dict(THESIS_EXAMPLE)
 
@@ -60,8 +63,14 @@ def test_is_work_time(ts, expected):
 
 
 def test_service_account_can_work_round_the_clock():
-    profile = UserProfile.from_dict({**THESIS_EXAMPLE, "role": "service_account",
-                                     "work_hours": [0, 24], "work_days": [0, 1, 2, 3, 4, 5, 6]})
+    profile = UserProfile.from_dict(
+        {
+            **THESIS_EXAMPLE,
+            "role": "service_account",
+            "work_hours": [0, 24],
+            "work_days": [0, 1, 2, 3, 4, 5, 6],
+        }
+    )
 
     assert profile.is_work_time(at(3, weekday=6)) is True
 
@@ -83,15 +92,18 @@ def test_admin_is_privileged():
     assert profile.is_privileged is True
 
 
-@pytest.mark.parametrize(("field", "value"), [
-    ("role", "intern"),
-    ("risk_sensitivity", "extreme"),
-    ("typical_login_hours", [8, 24]),
-    ("work_hours", [18, 9]),
-    ("work_hours", [9, 25]),
-    ("work_days", [7]),
-    ("known_ips", ["not-an-ip"]),
-])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("role", "intern"),
+        ("risk_sensitivity", "extreme"),
+        ("typical_login_hours", [8, 24]),
+        ("work_hours", [18, 9]),
+        ("work_hours", [9, 25]),
+        ("work_days", [7]),
+        ("known_ips", ["not-an-ip"]),
+    ],
+)
 def test_invalid_profile_is_rejected(field, value):
     with pytest.raises(ValueError):
         UserProfile.from_dict({**THESIS_EXAMPLE, field: value})

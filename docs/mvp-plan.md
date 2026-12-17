@@ -75,13 +75,13 @@
 
 ### Этап 0. Каркас проекта — выполнен
 
-- Репозиторий с `src/`-раскладкой, `pyproject.toml`, venv, ruff, pytest, GitHub Actions.
+- Репозиторий с `src/`-раскладкой, `pyproject.toml`, venv, ruff (формат и линтер), pytest, GitHub Actions.
 - Доменные модели: `SecurityEvent`, `UserProfile` с валидацией и сериализацией в JSON.
 - Тесты на моделях.
 
-### Этап 1. Генератор синтетических событий
+### Этап 1. Генератор синтетических событий — выполнен
 
-Модули: `ueba/generator/` (`org.py`, `behaviour.py`, `attacks.py`, `timeline.py`), конфиг `configs/generator.yaml`.
+Модули: `ueba/generator/` (`config.py`, `org.py`, `behaviour.py`, `attacks.py`, `events.py`, `timeline.py`), конфиг `configs/generator.yaml`, команда `python -m ueba generate`.
 
 | Шаг | Содержание |
 |---|---|
@@ -100,11 +100,19 @@
 | `anomalous_login` | `anomalous_login` | вход ночью с нового IP и нового устройства | контекстный анализ, сравнение с профилем |
 | `data_exfiltration` | `data_exfiltration` | вход с нового IP → серия `file_access` → крупная `data_export` | корреляция действий, объём выгрузки |
 | `privilege_escalation` | `privilege_escalation` | вход → `privilege_change` до admin → действия с административными ресурсами | выявление компрометации учётной записи |
-| `compromised_account` | `credential_compromise` | brute-force → успешный вход → `file_access` → `data_export` | комбинированный сценарий |
+| `compromised_account` | `compromised_account` | brute-force → успешный вход → `file_access` → `data_export` | комбинированный сценарий |
 
 **Критерии приёмки:** один seed даёт битово одинаковый датасет; доли меток соответствуют
 конфигу (по умолчанию не менее 90 % `normal`); все пять сценариев присутствуют; тесты на
 каждый сценарий проверяют форму последовательности.
+
+**Результат на конфиге по умолчанию (seed 42):** 20 543 события от 30 пользователей
+(22 сотрудника, 4 администратора, 4 служебных аккаунта) за две недели; 98,8 % `normal`,
+237 событий attack в 28 сценариях, 16 аномалий. Вне рабочего времени происходит 2,5 %
+нормальных событий и 86 % атак: признак времени информативен, но по нему одного
+детектора не построить. Сценарии одного пользователя не пересекаются во времени.
+Выходные файлы: `data/dataset.jsonl`, `data/baseline.json` (профили, корпоративные сети,
+чувствительные ресурсы), `data/summary.json`.
 
 ### Этап 2. Нормализация и извлечение признаков
 

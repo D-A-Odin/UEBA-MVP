@@ -1,0 +1,89 @@
+# Synthetic security event generator.
+#
+# All randomness is driven by `seed`, so the same config and seed always give
+# the same dataset. Rates are probabilities per occasion, ranges are inclusive.
+
+seed: 42
+
+period:
+  start: "2026-03-02" # Monday
+  days: 14
+
+organisation:
+  users: 30
+  role_shares:
+    employee: 0.70
+    admin: 0.15
+    service_account: 0.15
+  departments: [finance, hr, engineering, legal, operations]
+
+  networks: # CIDR ranges the generator draws addresses from
+    office: ["192.168.1.0/24", "192.168.2.0/24"]
+    vpn: ["10.20.0.0/24"]
+    services: ["10.30.0.0/24"]
+    external: ["185.44.0.0/16", "45.133.0.0/16", "91.219.0.0/16"]
+
+  resources:
+    shared: [shared/policies, shared/templates, shared/news]
+    by_department:
+      finance: [finance/reports, finance/budget, finance/invoices]
+      hr: [hr/vacancies, hr/training, hr/schedule]
+      engineering: [engineering/tasks, engineering/docs, engineering/repos]
+      legal: [legal/contracts, legal/regulatory]
+      operations: [operations/logs, operations/inventory, operations/schedules]
+    # Normally touched by admins only; attackers go for these.
+    sensitive: [finance/payroll, hr/personal_data, databases/clients, engineering/source_code]
+
+behaviour:
+  work_start: [8, 10] # hour of the first login, inclusive range
+  work_end: [17, 19] # hour the session ends, inclusive range
+  night_owls_share: 0.10 # share of people whose schedule is shifted to the afternoon
+  events_per_hour: [4, 12] # session activity rate, inclusive range
+  office_login_share: 0.85 # the rest connect over VPN
+  second_device_share: 0.30 # share of people with a second registered device
+  writers_share: 0.80 # share of employees allowed to write files
+  exporters_share: 0.50 # share of employees allowed to export data
+  typo_failure_rate: 0.02 # per login: one or two failed attempts first
+  relogin_rate: 0.30 # per workday: a second login in the middle of the day
+  weekend_work_rate: 0.02 # per user per weekend day
+  overtime_rate: 0.05 # per workday: the session runs 1-3 hours past work_end
+  write_share: 0.25 # among session actions, for users allowed to write
+  export_share: 0.05 # among session actions, for users allowed to export
+  admin_duty_rate: 0.01 # among an admin's session actions: a role change
+  export_bytes: [10000, 5000000] # size of a legitimate export
+  service_batch_hour: [1, 4] # hour of the nightly service batch
+  service_events_per_batch: [3, 8]
+
+anomalies: # single unusual but benign events, label = anomaly
+  per_day: 1.0 # average number per day
+  kinds: [night_login, new_ip, new_device, unusual_action]
+
+attacks: # sequences of events, label = attack; counts are instances per period
+  counts:
+    brute_force: 6
+    anomalous_login: 8
+    data_exfiltration: 5
+    privilege_escalation: 4
+    compromised_account: 5
+
+  brute_force:
+    attempts: [8, 20]
+    gap_seconds: [5, 30]
+    success_rate: 0.50 # share of runs that end with a successful login
+    night_share: 0.60 # share of runs started at night
+  anomalous_login:
+    read_rate: 0.50 # a file is read after the login
+  data_exfiltration:
+    reads: [3, 8]
+    exports: [1, 3]
+    export_bytes: [100000000, 5000000000]
+    night_share: 0.70
+  privilege_escalation:
+    admin_reads: [2, 4]
+    night_share: 0.30
+  compromised_account:
+    attempts: [8, 15]
+    reads: [2, 5]
+    exports: [1, 2]
+    export_bytes: [100000000, 2000000000]
+    night_share: 0.70
