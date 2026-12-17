@@ -18,6 +18,7 @@ ATTACK_TYPES = (
     "data_exfiltration",
     "privilege_escalation",
     "compromised_account",
+    "insider_exfiltration",
 )
 ANOMALY_KINDS = ("night_login", "new_ip", "new_device", "unusual_action")
 
@@ -144,6 +145,7 @@ class BehaviourConfig:
     night_owls_share: float = 0.10
     events_per_hour: tuple[int, int] = (4, 12)
     office_login_share: float = 0.85
+    vpn_churn_share: float = 0.30  # VPN sessions that get an address the user never had before
     second_device_share: float = 0.30
     writers_share: float = 0.80
     exporters_share: float = 0.50
@@ -182,7 +184,7 @@ class BruteForceConfig:
     attempts: tuple[int, int] = (8, 20)
     gap_seconds: tuple[int, int] = (5, 30)
     success_rate: float = 0.5
-    night_share: float = 0.6
+    night_share: float = 0.5
 
     def __post_init__(self) -> None:
         _validate("attacks.brute_force", self)
@@ -201,7 +203,7 @@ class DataExfiltrationConfig:
     reads: tuple[int, int] = (3, 8)
     exports: tuple[int, int] = (1, 3)
     export_bytes: tuple[int, int] = (100_000_000, 5_000_000_000)
-    night_share: float = 0.7
+    night_share: float = 0.5
 
     def __post_init__(self) -> None:
         _validate("attacks.data_exfiltration", self)
@@ -222,10 +224,21 @@ class CompromisedAccountConfig:
     reads: tuple[int, int] = (2, 5)
     exports: tuple[int, int] = (1, 2)
     export_bytes: tuple[int, int] = (100_000_000, 2_000_000_000)
-    night_share: float = 0.7
+    night_share: float = 0.5
 
     def __post_init__(self) -> None:
         _validate("attacks.compromised_account", self)
+
+
+@dataclass(frozen=True, slots=True)
+class InsiderExfiltrationConfig:
+    reads: tuple[int, int] = (3, 8)
+    exports: tuple[int, int] = (1, 2)
+    export_bytes: tuple[int, int] = (100_000_000, 2_000_000_000)
+    night_share: float = 0.0  # an insider works under cover of the working day
+
+    def __post_init__(self) -> None:
+        _validate("attacks.insider_exfiltration", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +249,7 @@ class AttacksConfig:
     data_exfiltration: DataExfiltrationConfig
     privilege_escalation: PrivilegeEscalationConfig
     compromised_account: CompromisedAccountConfig
+    insider_exfiltration: InsiderExfiltrationConfig
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AttacksConfig:
@@ -252,6 +266,7 @@ class AttacksConfig:
                 ("data_exfiltration", DataExfiltrationConfig),
                 ("privilege_escalation", PrivilegeEscalationConfig),
                 ("compromised_account", CompromisedAccountConfig),
+                ("insider_exfiltration", InsiderExfiltrationConfig),
             )
         }
         counts = {name: int(data.get("counts", {}).get(name, 0)) for name in ATTACK_TYPES}

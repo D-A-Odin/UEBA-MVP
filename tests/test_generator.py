@@ -1,3 +1,4 @@
+import ipaddress
 import json
 from collections import Counter, defaultdict
 from datetime import timedelta
@@ -83,20 +84,36 @@ def test_labels_and_scenarios_follow_the_config(dataset, config):
 
 
 def test_normal_events_stay_within_the_profile(dataset, profiles):
-    outside = normal = 0
+    """Normal traffic never leaves the corporate networks, but VPN addresses do change."""
+    networks = dataset.baseline["networks"]
+    corporate = [
+        ipaddress.ip_network(cidr)
+        for name, cidrs in networks.items()
+        if name != "external"
+        for cidr in cidrs
+    ]
+
+    def is_corporate(address: str) -> bool:
+        parsed = ipaddress.ip_address(address)
+        return any(parsed in network for network in corporate)
+
+    outside = fresh_address = normal = 0
     for event in dataset.events:
         if event.label is not Label.NORMAL:
             continue
         profile = profiles[event.user_id]
-        assert profile.is_known_ip(event.ip_address)
+        assert profile.is_known_ip(event.ip_address) or is_corporate(event.ip_address)
         assert profile.is_known_device(event.device_id)
         assert profile.is_typical_action(event.action)
         assert event.status in (EventStatus.SUCCESS, EventStatus.FAILED)
         outside += not profile.is_work_time(event.timestamp)
+        fresh_address += not profile.is_known_ip(event.ip_address)
         normal += 1
 
     # Weekend work and overtime exist, but they are the exception.
     assert outside / normal < 0.10
+    # The VPN gateway hands out new addresses now and then: "new IP" alone is no alarm.
+    assert 0 < fresh_address / normal < 0.10
 
 
 def test_human_logins_happen_in_working_hours(dataset, profiles):
@@ -190,6 +207,36 @@ def test_compromised_account_fails_its_way_in_then_exports(dataset, config):
         assert types[-1] is EventType.DATA_EXPORT
         assert EventType.FILE_ACCESS in types[first_success:]
         assert events[-1].expected_risk == 0.95
+
+
+def test_compromised_account_pivots_inside_after_the_login(dataset, profiles):
+    for events in scenarios(dataset, "compromised_account"):
+        types = [event.event_type for event in events]
+        entry = types.index(EventType.LOGIN_SUCCESS)
+
+        # The way in: every failed attempt and the successful login from one outside address.
+        assert all(event.ip_address == events[0].ip_address for event in events[: entry + 1])
+        # Then everything comes from a single host inside, unknown to the victim.
+        pivot_ip = events[-1].ip_address
+        assert pivot_ip != events[0].ip_address
+        assert all(event.ip_address == pivot_ip for event in events[entry + 1 :])
+        assert not profiles[events[0].user_id].is_known_ip(pivot_ip)
+
+
+def test_insider_exfiltration_is_invisible_in_the_context(dataset, profiles, config):
+    sensitive = set(dataset.baseline["sensitive_resources"])
+    min_bytes = config.attacks.insider_exfiltration.export_bytes[0]
+
+    for events in scenarios(dataset, "insider_exfiltration"):
+        profile = profiles[events[0].user_id]
+        assert profile.role is Role.EMPLOYEE
+        assert all(profile.is_known_ip(event.ip_address) for event in events)
+        assert all(profile.is_known_device(event.device_id) for event in events)
+        assert all(profile.is_work_time(event.timestamp) for event in events)
+        assert all(event.resource in sensitive for event in events)
+        assert all(event.expected_risk <= 0.85 for event in events)
+        exports = [event for event in events if event.event_type is EventType.DATA_EXPORT]
+        assert exports and all(event.size_bytes >= min_bytes for event in exports)
 
 
 def test_anomalous_login_is_at_night_from_an_unseen_place(dataset, profiles):

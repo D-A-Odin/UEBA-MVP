@@ -52,9 +52,18 @@ class Organisation:
 
     def random_external_ip(self, rng: Random) -> str:
         """An address outside every corporate network: where intruders and travellers connect."""
-        network = ipaddress.ip_network(rng.choice(self.networks.external))
-        offset = rng.randint(1, max(1, network.num_addresses - 2))
-        return str(network.network_address + offset)
+        return random_host(rng.choice(self.networks.external), rng)
+
+    def random_internal_ip(self, rng: Random) -> str:
+        """An address inside the office or service networks: a host an intruder pivots through."""
+        return random_host(rng.choice(self.networks.office + self.networks.services), rng)
+
+
+def random_host(cidr: str, rng: Random) -> str:
+    """A random host address of a network."""
+    network = ipaddress.ip_network(cidr)
+    offset = rng.randint(1, max(1, network.num_addresses - 2))
+    return str(network.network_address + offset)
 
 
 def _role_list(config: OrganisationConfig) -> list[Role]:

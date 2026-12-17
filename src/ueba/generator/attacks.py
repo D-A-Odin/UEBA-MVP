@@ -4,6 +4,11 @@ An anomaly (``label = anomaly``) is a single unusual but benign event. An attack
 (``label = attack``) is a short sequence of events sharing a ``scenario_id``.
 Every such event carries ``expected_risk``: the risk level the detector is
 expected to assign, growing along a scenario as evidence accumulates.
+
+Scenarios differ in how much the context gives away. Some are loud: an outside
+address, an unseen device, the middle of the night. The insider and the pivot
+after a compromised account are quiet: a known address, a known device, working
+hours. A detector that only reads the context cannot catch those.
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ from random import Random
 from typing import NamedTuple
 
 from ueba.domain.events import Label
+from ueba.domain.profile import Role
 
 from .config import AnomaliesConfig, AttacksConfig, PeriodConfig
 from .events import EventDraft, UserEvents, marked
@@ -46,8 +52,8 @@ class Scenario(NamedTuple):
 
 
 @dataclass(frozen=True, slots=True)
-class Attacker:
-    """Where an intruder acts from: an outside address and a device nobody has seen."""
+class Source:
+    """Where a sequence of actions comes from: an address and a device."""
 
     ip_address: str
     device_id: str
@@ -60,8 +66,11 @@ def _is_free(schedule: Schedule, user_id: str, start: datetime, end: datetime) -
     )
 
 
-def _random_time(period: PeriodConfig, rng: Random, hours: tuple[int, int]) -> datetime:
-    day = period.start + timedelta(days=rng.randint(0, period.days - 1))
+def _random_time(
+    period: PeriodConfig, rng: Random, hours: tuple[int, int], *, workdays_only: bool = False
+) -> datetime:
+    days = [day for day in period.dates if day.weekday() < 5] if workdays_only else period.dates
+    day = days[rng.randint(0, len(days) - 1)]
     start = datetime.combine(day, dtime(), tzinfo=UTC) + timedelta(
         hours=rng.randint(hours[0], hours[1] - 1),
         minutes=rng.randint(0, 59),
@@ -74,15 +83,17 @@ def _random_time(period: PeriodConfig, rng: Random, hours: tuple[int, int]) -> d
 
 def _place(
     schedule: Schedule,
-    humans: list[User],
+    candidates: list[User],
     period: PeriodConfig,
     rng: Random,
-    hours: tuple[int, int],
+    hours_for: Callable[[User], tuple[int, int]],
+    *,
+    workdays_only: bool = False,
 ) -> tuple[User, datetime]:
     """Pick a victim and a start moment so that scenarios on one user stay apart."""
     for _ in range(500):
-        user = rng.choice(humans)
-        start = _random_time(period, rng, hours)
+        user = rng.choice(candidates)
+        start = _random_time(period, rng, hours_for(user), workdays_only=workdays_only)
         if _is_free(schedule, user.user_id, start, start + SCENARIO_MARGIN):
             return user, start
     raise RuntimeError(
@@ -91,9 +102,15 @@ def _place(
     )
 
 
-def _attacker(org: Organisation, rng: Random) -> Attacker:
+def _intruder(org: Organisation, rng: Random) -> Source:
+    """Outside the corporate networks, on a device nobody has seen."""
     device = rng.choice(("unknown_device", f"dev_unregistered_{rng.randint(100, 999)}"))
-    return Attacker(org.random_external_ip(rng), device)
+    return Source(org.random_external_ip(rng), device)
+
+
+def _pivot(org: Organisation, rng: Random) -> Source:
+    """Inside the corporate networks, but a host the victim never used."""
+    return Source(org.random_internal_ip(rng), "unknown_device")
 
 
 def _attack(draft: EventDraft, scenario: Scenario, risk: float) -> EventDraft:
@@ -204,9 +221,15 @@ def generate_attacks(
     """Place the configured number of scenarios of every attack type."""
     drafts: list[EventDraft] = []
     for attack_type, count in config.counts.items():
+        victims = _victims(attack_type, humans)
         for instance in range(1, count + 1):
             user, start = _place(
-                schedule, humans, period, rng, _start_hours(attack_type, config, rng)
+                schedule,
+                victims,
+                period,
+                rng,
+                _hours_for(attack_type, config, rng),
+                workdays_only=attack_type == "insider_exfiltration",
             )
             schedule.setdefault(user.user_id, []).append((start, start + SCENARIO_MARGIN))
             scenario = Scenario(f"{attack_type}_{instance:03d}", attack_type)
@@ -214,15 +237,37 @@ def generate_attacks(
     return drafts
 
 
-def _start_hours(attack_type: str, config: AttacksConfig, rng: Random) -> tuple[int, int]:
+def _victims(attack_type: str, humans: list[User]) -> list[User]:
+    """Who an attack of this type makes sense for.
+
+    An insider reads data that admins touch legitimately every day, so only
+    ordinary employees can play an insider.
+    """
+    if attack_type == "insider_exfiltration":
+        employees = [user for user in humans if user.profile.role is not Role.ADMIN]
+        return employees or humans
+    return humans
+
+
+def _hours_for(
+    attack_type: str, config: AttacksConfig, rng: Random
+) -> Callable[[User], tuple[int, int]]:
+    """The hours of the day in which an attack of this type may start, for a given victim."""
     if attack_type == "anomalous_login":
-        return LATE_NIGHT
-    return NIGHT if rng.random() < getattr(config, attack_type).night_share else DAY
+        return lambda victim: LATE_NIGHT
+    if attack_type == "insider_exfiltration":
+        # Under cover of the victim's own working day, with room for the whole scenario.
+        return lambda victim: (
+            victim.profile.work_hours[0] + 1,
+            victim.profile.work_hours[1] - 1,
+        )
+    hours = NIGHT if rng.random() < getattr(config, attack_type).night_share else DAY
+    return lambda victim: hours
 
 
 def _guess_password(
     events: UserEvents,
-    attacker: Attacker,
+    source: Source,
     clock: datetime,
     attempts: int,
     gap: tuple[int, int],
@@ -232,7 +277,7 @@ def _guess_password(
     """Failed logins from one source; the risk grows with every attempt."""
     drafts: list[EventDraft] = []
     for attempt in range(attempts):
-        failed = events.login_failed(clock, attacker.ip_address, attacker.device_id)
+        failed = events.login_failed(clock, source.ip_address, source.device_id)
         risk = _ramp(FIRST_ATTEMPT_RISK, LAST_ATTEMPT_RISK, attempt, attempts)
         drafts.append(_attack(failed, scenario, risk))
         clock += timedelta(seconds=rng.randint(*gap))
@@ -241,7 +286,7 @@ def _guess_password(
 
 def _sensitive_reads(
     events: UserEvents,
-    source: Attacker,
+    source: Source,
     clock: datetime,
     scenario: Scenario,
     sensitive: tuple[str, ...],
@@ -261,6 +306,29 @@ def _sensitive_reads(
     return drafts, clock
 
 
+def _exports(
+    events: UserEvents,
+    source: Source,
+    clock: datetime,
+    scenario: Scenario,
+    sensitive: tuple[str, ...],
+    count: int,
+    size_range: tuple[int, int],
+    risk: float,
+    rng: Random,
+) -> list[EventDraft]:
+    """A run of large exports of sensitive data."""
+    drafts: list[EventDraft] = []
+    for _ in range(count):
+        clock += timedelta(seconds=rng.randint(*EXPORT_GAP))
+        size = rng.randint(*size_range)
+        export = events.data_export(
+            clock, source.ip_address, source.device_id, rng.choice(sensitive), size
+        )
+        drafts.append(_attack(export, scenario, risk))
+    return drafts
+
+
 def _brute_force(
     scenario: Scenario,
     org: Organisation,
@@ -270,12 +338,12 @@ def _brute_force(
     rng: Random,
 ) -> list[EventDraft]:
     section = config.brute_force
-    events, attacker = UserEvents(user.user_id), _attacker(org, rng)
+    events, intruder = UserEvents(user.user_id), _intruder(org, rng)
     drafts, clock = _guess_password(
-        events, attacker, start, rng.randint(*section.attempts), section.gap_seconds, scenario, rng
+        events, intruder, start, rng.randint(*section.attempts), section.gap_seconds, scenario, rng
     )
     if rng.random() < section.success_rate:
-        success = events.login_success(clock, attacker.ip_address, attacker.device_id)
+        success = events.login_success(clock, intruder.ip_address, intruder.device_id)
         drafts.append(_attack(success, scenario, 0.85))
     return drafts
 
@@ -289,13 +357,13 @@ def _anomalous_login(
     rng: Random,
 ) -> list[EventDraft]:
     """A stolen password used at night from an unfamiliar place: a login, maybe one file."""
-    events, attacker = UserEvents(user.user_id), _attacker(org, rng)
-    login = events.login_success(start, attacker.ip_address, attacker.device_id)
+    events, intruder = UserEvents(user.user_id), _intruder(org, rng)
+    login = events.login_success(start, intruder.ip_address, intruder.device_id)
     drafts = [_attack(login, scenario, 0.8)]
     if rng.random() < config.anomalous_login.read_rate:
         clock = start + timedelta(seconds=rng.randint(30, 600))
         read = events.file_access(
-            clock, attacker.ip_address, attacker.device_id, "read_file", rng.choice(user.resources)
+            clock, intruder.ip_address, intruder.device_id, "read_file", rng.choice(user.resources)
         )
         drafts.append(_attack(read, scenario, 0.75))
     return drafts
@@ -309,13 +377,14 @@ def _data_exfiltration(
     config: AttacksConfig,
     rng: Random,
 ) -> list[EventDraft]:
+    """Loud from the first event: an outside address, an unseen device, files going out."""
     section = config.data_exfiltration
-    events, attacker = UserEvents(user.user_id), _attacker(org, rng)
-    login = events.login_success(start, attacker.ip_address, attacker.device_id)
+    events, intruder = UserEvents(user.user_id), _intruder(org, rng)
+    login = events.login_success(start, intruder.ip_address, intruder.device_id)
     drafts = [_attack(login, scenario, 0.7)]
     reads, clock = _sensitive_reads(
         events,
-        attacker,
+        intruder,
         start,
         scenario,
         org.sensitive_resources,
@@ -325,17 +394,17 @@ def _data_exfiltration(
         rng,
     )
     drafts += reads
-    for _ in range(rng.randint(*section.exports)):
-        clock += timedelta(seconds=rng.randint(*EXPORT_GAP))
-        size = rng.randint(*section.export_bytes)
-        export = events.data_export(
-            clock,
-            attacker.ip_address,
-            attacker.device_id,
-            rng.choice(org.sensitive_resources),
-            size,
-        )
-        drafts.append(_attack(export, scenario, 0.9))
+    drafts += _exports(
+        events,
+        intruder,
+        clock,
+        scenario,
+        org.sensitive_resources,
+        rng.randint(*section.exports),
+        section.export_bytes,
+        0.9,
+        rng,
+    )
     return drafts
 
 
@@ -349,21 +418,21 @@ def _privilege_escalation(
 ) -> list[EventDraft]:
     """The account grants itself admin rights and reads what only admins may read."""
     section = config.privilege_escalation
-    events, attacker = UserEvents(user.user_id), _attacker(org, rng)
-    login = events.login_success(start, attacker.ip_address, attacker.device_id)
+    events, intruder = UserEvents(user.user_id), _intruder(org, rng)
+    login = events.login_success(start, intruder.ip_address, intruder.device_id)
     drafts = [_attack(login, scenario, 0.6)]
     clock = start + timedelta(seconds=rng.randint(60, 600))
     change = events.privilege_change(
         clock,
-        attacker.ip_address,
-        attacker.device_id,
+        intruder.ip_address,
+        intruder.device_id,
         "grant_role",
         f"role:admin -> {user.user_id}",
     )
     drafts.append(_attack(change, scenario, 0.9))
     reads, _ = _sensitive_reads(
         events,
-        attacker,
+        intruder,
         clock,
         scenario,
         org.sensitive_resources,
@@ -383,18 +452,21 @@ def _compromised_account(
     config: AttacksConfig,
     rng: Random,
 ) -> list[EventDraft]:
-    """Brute force that succeeds, followed by reading out and exporting sensitive data."""
+    """Brute force that succeeds; the intruder then moves inside and keeps acting under the name."""
     section = config.compromised_account
-    events, attacker = UserEvents(user.user_id), _attacker(org, rng)
+    events = UserEvents(user.user_id)
+    intruder = _intruder(org, rng)
     drafts, clock = _guess_password(
-        events, attacker, start, rng.randint(*section.attempts), (5, 30), scenario, rng
+        events, intruder, start, rng.randint(*section.attempts), (5, 30), scenario, rng
     )
-    success = events.login_success(clock, attacker.ip_address, attacker.device_id)
+    success = events.login_success(clock, intruder.ip_address, intruder.device_id)
     drafts.append(_attack(success, scenario, 0.9))
+
+    pivot = _pivot(org, rng)
     clock += timedelta(seconds=rng.randint(60, 600))
     reads, clock = _sensitive_reads(
         events,
-        attacker,
+        pivot,
         clock,
         scenario,
         org.sensitive_resources,
@@ -404,18 +476,59 @@ def _compromised_account(
         rng,
     )
     drafts += reads
-    for _ in range(rng.randint(*section.exports)):
-        clock += timedelta(seconds=rng.randint(*EXPORT_GAP))
-        size = rng.randint(*section.export_bytes)
-        export = events.data_export(
-            clock,
-            attacker.ip_address,
-            attacker.device_id,
-            rng.choice(org.sensitive_resources),
-            size,
-        )
-        drafts.append(_attack(export, scenario, 0.95))
+    drafts += _exports(
+        events,
+        pivot,
+        clock,
+        scenario,
+        org.sensitive_resources,
+        rng.randint(*section.exports),
+        section.export_bytes,
+        0.95,
+        rng,
+    )
     return drafts
+
+
+def _insider_exfiltration(
+    scenario: Scenario,
+    org: Organisation,
+    user: User,
+    start: datetime,
+    config: AttacksConfig,
+    rng: Random,
+) -> list[EventDraft]:
+    """An employee with a grudge: their own desk, their own device, working hours.
+
+    Nothing in the context gives them away; only what they read and how much
+    they take out does.
+    """
+    section = config.insider_exfiltration
+    events = UserEvents(user.user_id)
+    own = Source(user.office_ips[0], user.profile.known_devices[0])
+    reads, clock = _sensitive_reads(
+        events,
+        own,
+        start,
+        scenario,
+        org.sensitive_resources,
+        rng.randint(*section.reads),
+        0.5,
+        0.65,
+        rng,
+    )
+    exports = _exports(
+        events,
+        own,
+        clock,
+        scenario,
+        org.sensitive_resources,
+        rng.randint(*section.exports),
+        section.export_bytes,
+        0.85,
+        rng,
+    )
+    return reads + exports
 
 
 ScenarioBuilder = Callable[
@@ -428,4 +541,5 @@ _SCENARIOS: Mapping[str, ScenarioBuilder] = {
     "data_exfiltration": _data_exfiltration,
     "privilege_escalation": _privilege_escalation,
     "compromised_account": _compromised_account,
+    "insider_exfiltration": _insider_exfiltration,
 }

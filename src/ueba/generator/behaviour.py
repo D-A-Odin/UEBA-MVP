@@ -6,9 +6,9 @@ from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
 from random import Random
 
-from .config import BehaviourConfig, PeriodConfig
+from .config import BehaviourConfig, NetworksConfig, PeriodConfig
 from .events import EventDraft, UserEvents
-from .org import User
+from .org import User, random_host
 
 SATURDAY = 5
 WEEKEND_START = (10, 15)  # hour of a short weekend session
@@ -16,12 +16,16 @@ GRANTABLE_ROLES = ("operator", "auditor", "backup_operator")
 
 
 def normal_events(
-    user: User, config: BehaviourConfig, period: PeriodConfig, rng: Random
+    user: User,
+    config: BehaviourConfig,
+    period: PeriodConfig,
+    networks: NetworksConfig,
+    rng: Random,
 ) -> list[EventDraft]:
     """Everything one user does over the whole period."""
     if user.is_service_account:
         return _service_batches(user, config, period, rng)
-    return _human_sessions(user, config, period, rng)
+    return _human_sessions(user, config, period, networks, rng)
 
 
 def _at(day: date, hour: int, minutes: int = 0) -> datetime:
@@ -34,7 +38,11 @@ def _gap(rng: Random, events_per_hour: float) -> int:
 
 
 def _human_sessions(
-    user: User, config: BehaviourConfig, period: PeriodConfig, rng: Random
+    user: User,
+    config: BehaviourConfig,
+    period: PeriodConfig,
+    networks: NetworksConfig,
+    rng: Random,
 ) -> list[EventDraft]:
     events = UserEvents(user.user_id)
     start_hour, end_hour = user.profile.work_hours
@@ -51,7 +59,7 @@ def _human_sessions(
         else:  # a short weekend session in the middle of the day
             opens = _at(day, rng.randint(*WEEKEND_START), rng.randint(0, 59))
             closes = opens + timedelta(hours=rng.randint(1, 3))
-        ip_address, device_id = _session_source(user, config, rng)
+        ip_address, device_id = _session_source(user, config, networks, rng)
         drafts += _login(events, ip_address, device_id, opens, config, rng)
         if weekday < SATURDAY and rng.random() < config.relogin_rate:
             lunch = _at(day, user.relogin_hour, rng.randint(0, 59))
@@ -65,12 +73,21 @@ def _human_sessions(
     return drafts
 
 
-def _session_source(user: User, config: BehaviourConfig, rng: Random) -> tuple[str, str]:
-    """Where the user connects from for the whole session: office or VPN, one of their devices."""
+def _session_source(
+    user: User, config: BehaviourConfig, networks: NetworksConfig, rng: Random
+) -> tuple[str, str]:
+    """Where the user connects from for the whole session: office or VPN, one of their devices.
+
+    The VPN gateway sometimes hands out an address the user never had before. It
+    is still a corporate address, but the user's profile does not list it: a
+    realistic source of "new address" events in perfectly normal traffic.
+    """
     if rng.random() < config.office_login_share:
         ip_address = rng.choice(user.office_ips)
+    elif user.vpn_ip is None or rng.random() < config.vpn_churn_share:
+        ip_address = random_host(rng.choice(networks.vpn), rng)
     else:
-        ip_address = user.vpn_ip if user.vpn_ip is not None else user.office_ips[0]
+        ip_address = user.vpn_ip
     return ip_address, rng.choice(user.profile.known_devices)
 
 

@@ -37,7 +37,9 @@ def build_dataset(config: GeneratorConfig, seed: int | None = None) -> Dataset:
     drafts = [
         draft
         for user in org.users.values()
-        for draft in normal_events(user, config.behaviour, config.period, rng)
+        for draft in normal_events(
+            user, config.behaviour, config.period, config.organisation.networks, rng
+        )
     ]
     schedule: Schedule = {}
     drafts += generate_anomalies(config.anomalies, org, humans, config.period, rng, schedule)
