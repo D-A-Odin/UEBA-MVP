@@ -10,7 +10,7 @@ weights:
   behavioural: 0.35
   ml: 0.25
 
-threshold: 0.70 # an event is an alert when R >= threshold
+threshold: 0.60 # an event is an alert when R >= threshold; chosen in stage 4: every scenario on ten seeds, a quarter of a false alarm per dataset
 
 context:
   sensitivity_multipliers: # the profile's risk_sensitivity scales the contextual score

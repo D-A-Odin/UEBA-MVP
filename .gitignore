@@ -20,5 +20,6 @@ Thumbs.db
 # Generated data, trained models, local settings
 data/
 models/
+reports/
 .env
 *.log

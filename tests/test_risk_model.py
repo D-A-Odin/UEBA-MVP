@@ -150,7 +150,7 @@ def test_shipped_config_loads():
         0.35,
         0.25,
     )
-    assert config.threshold == 0.7
+    assert config.threshold == 0.6
     assert set(config.context.factors) == set(CONTEXT_FACTORS)
     assert set(config.behavioural.factors) == set(BEHAVIOURAL_FACTORS)
     assert set(config.context.sensitivity_multipliers) == {level.value for level in RiskSensitivity}

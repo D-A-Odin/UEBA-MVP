@@ -1,0 +1,31 @@
+# Evaluation of the risk model: which datasets it is judged on and how.
+#
+# Every seed below gets a dataset generated from configs/generator.yaml, scored
+# in memory with configs/risk_model.yaml and reduced to numbers. Nothing is
+# written to data/; the report goes to reports/.
+
+positive_class: attack # attack: anomalies are negatives, unusual but not an attack; attack_or_anomaly: both are positives
+
+seeds: [42, 1, 2, 3, 5, 7, 11, 13, 17, 19] # the threshold and the settings are chosen on these
+holdout_seeds: [23, 29, 31, 37, 41] # they take no part in the choice and only check it
+
+thresholds: # the grid of the sweep; the thesis names the range 0.60-0.80
+  low: 0.40
+  high: 0.90
+  step: 0.05
+
+thesis_range: [0.60, 0.80] # marked in the report
+
+max_false_alarm_rate: 0.001 # the recommended threshold may flag at most this share of negative events
+
+ml_feature_sets: # numeric views of the event, compared for the forest
+  compact: default # the ml.features of the risk config
+  full: all # every encoded feature
+
+weights_step: 0.05 # the grid of weights: combinations of multiples of this that sum to 1
+
+performance: # timings on the first seed, after its training days
+  batch_sizes: [1, 16, 64, 256, 1024]
+  events_per_batch_size: 2000
+  events_one_by_one: 200 # one event at a time costs milliseconds each
+  repeats: 2

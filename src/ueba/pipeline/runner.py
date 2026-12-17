@@ -43,6 +43,7 @@ class RiskPipeline:
                 "ml.training_window_days must be at least 1 unless a trained ML model is passed in"
             )
         self.config = config
+        self.baseline = baseline
         self.enricher = Enricher(baseline)
         if ml is not None:
             self.ml: Scorer = ml
@@ -85,15 +86,18 @@ class RiskPipeline:
             "to": end.isoformat(),
         }
 
+    def score_items(self, items: Sequence[EnrichedEvent]) -> list[ScoredEvent]:
+        """Score enriched events: the ML model sees them all at once."""
+        # The ML model is asked for all scores in one call: one event at a time is
+        # about a thousand times slower per event.
+        ml_scores = self.ml.score_many([item.features for item in items])
+        return [self.engine.score(item, ml) for item, ml in zip(items, ml_scores, strict=True)]
+
     def process_batch(self, lines: Iterable[str | bytes]) -> ScoredRun:
         """Enrich everything, train, then score everything in stream order."""
         items = [item for line in lines if (item := self.enricher.process_line(line)) is not None]
         training = self.train(items)
-        # The ML model is asked for all scores at once: one event at a time is
-        # about a thousand times slower per event.
-        ml_scores = self.ml.score_many([item.features for item in items])
-        scored = [self.engine.score(item, ml) for item, ml in zip(items, ml_scores, strict=True)]
-        return ScoredRun(scored, training, self.report)
+        return ScoredRun(self.score_items(items), training, self.report)
 
 
 def alert_counts(scored: Iterable[ScoredEvent]) -> dict[str, dict[str, int]]:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 
+from ueba.evaluation.config import POSITIVE_CLASSES
 from ueba.generator.config import GeneratorConfig
 from ueba.generator.timeline import build_dataset, format_summary, summarize, write_dataset
 from ueba.pipeline.enrich import enrich_file
@@ -18,6 +20,8 @@ DEFAULT_BASELINE = "data/baseline.json"
 DEFAULT_ENRICHED = "data/enriched.jsonl"
 DEFAULT_RISK_CONFIG = "configs/risk_model.yaml"
 DEFAULT_SCORED = "data/scored.jsonl"
+DEFAULT_EVALUATION_CONFIG = "configs/evaluation.yaml"
+DEFAULT_REPORTS = "reports"
 
 
 def _generate(args: argparse.Namespace) -> int:
@@ -72,6 +76,56 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _evaluate(args: argparse.Namespace) -> int:
+    try:
+        from ueba.evaluation.config import EvaluationConfig
+        from ueba.evaluation.experiment import evaluate
+        from ueba.evaluation.report import write_report
+        from ueba.pipeline.risk.config import RiskConfig
+    except ImportError as exc:
+        print(
+            f'Missing dependency: {exc.name}. Run: pip install -e ".[ml,plotting]"', file=sys.stderr
+        )
+        return 2
+    try:
+        config = EvaluationConfig.load(args.config)
+        risk = RiskConfig.load(args.risk_config)
+        generator = GeneratorConfig.load(args.generator)
+    except FileNotFoundError as exc:
+        print(f"File not found: {exc.filename}. Check the paths of the configs.", file=sys.stderr)
+        return 2
+    if args.seeds:  # a quick run: no holdout seeds to check against
+        config = replace(config, seeds=tuple(args.seeds), holdout_seeds=())
+    if args.positive_class:
+        config = replace(config, positive_class=args.positive_class)
+
+    def progress(message: str) -> None:
+        print(message, file=sys.stderr, flush=True)
+
+    result = evaluate(config, risk, generator, progress=progress)
+    written = write_report(result, args.out)
+    print(f"Report written to {written[0]} ({len(written)} files)")
+    found = result.recommended
+    if found is None:
+        print("No threshold of the grid fits the false-alarm budget")
+    else:
+        print(
+            f"Recommended threshold {found.threshold:g} (configured {result.risk.threshold:g}): "
+            f"{found.detection.mean:.1%} of scenarios on the selection seeds, "
+            f"{found.false_alarm_rate.mean * 100_000:.2f} false alarms per 100 000 events"
+        )
+    print(f"Best set of ML features: {result.chosen_feature_set}")
+    best = result.best_weights.recommended if result.best_weights else None
+    if best is not None:
+        weights = result.best_weights.weights
+        print(
+            f"Best weights on the grid: ({weights.context:g}, {weights.behavioural:g}, "
+            f"{weights.ml:g}) at threshold {best.threshold:g}: "
+            f"{best.detection.mean:.1%} of scenarios"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ueba",
@@ -117,6 +171,40 @@ def build_parser() -> argparse.ArgumentParser:
         "--out", default=DEFAULT_SCORED, help=f"output file (default: {DEFAULT_SCORED})"
     )
     run.set_defaults(handler=_run)
+
+    evaluate = commands.add_parser(
+        "evaluate", help="judge the model on datasets of several seeds and write a report"
+    )
+    evaluate.add_argument(
+        "--config",
+        default=DEFAULT_EVALUATION_CONFIG,
+        help=f"evaluation config (default: {DEFAULT_EVALUATION_CONFIG})",
+    )
+    evaluate.add_argument(
+        "--risk-config",
+        default=DEFAULT_RISK_CONFIG,
+        help=f"risk model under test (default: {DEFAULT_RISK_CONFIG})",
+    )
+    evaluate.add_argument(
+        "--generator",
+        default=DEFAULT_CONFIG,
+        help=f"generator config (default: {DEFAULT_CONFIG})",
+    )
+    evaluate.add_argument(
+        "--seeds",
+        type=int,
+        nargs="+",
+        help="judge only these seeds, without holdout seeds (a quick run)",
+    )
+    evaluate.add_argument(
+        "--positive-class",
+        choices=POSITIVE_CLASSES,
+        help="overrides positive_class of the evaluation config",
+    )
+    evaluate.add_argument(
+        "--out", default=DEFAULT_REPORTS, help=f"output directory (default: {DEFAULT_REPORTS}/)"
+    )
+    evaluate.set_defaults(handler=_evaluate)
     return parser
 
 
