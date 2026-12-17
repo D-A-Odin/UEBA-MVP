@@ -22,6 +22,7 @@ class FeatureConfig:
     failed_login_window: timedelta = timedelta(minutes=10)
     frequency_window: timedelta = timedelta(hours=1)
     unfamiliar_login_lookback: timedelta = timedelta(hours=24)
+    sensitive_window: timedelta = timedelta(minutes=30)
     rate_alpha: float = 0.3
     rate_warmup_hours: int = 3
 
@@ -48,6 +49,8 @@ class Features:
     size_bytes: size of an export, 0 for other events.
     minutes_since_unfamiliar_login: minutes since the last login from an unseen
         address or device; -1 when there was none within a day.
+    sensitive_access_count_30m: the user's accesses to sensitive resources in
+        the 30 minutes before the event.
     """
 
     login_hour: int
@@ -65,13 +68,10 @@ class Features:
     is_external_ip: int
     size_bytes: int
     minutes_since_unfamiliar_login: int
+    sensitive_access_count_30m: int
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-    def to_row(self) -> list[float | str]:
-        """Values in the fixed order of FEATURE_NAMES, ready for a numeric model."""
-        return [getattr(self, name) for name in FEATURE_NAMES]
 
 
 FEATURE_NAMES: tuple[str, ...] = tuple(field.name for field in fields(Features))
@@ -127,7 +127,7 @@ class FeatureExtractor:
             login_hour=at.hour,
             is_work_time=int(profile.is_work_time(at)),
             failed_login_count_10m=state.count_before(
-                at, config.failed_login_window, failed_only=True
+                at, config.failed_login_window, kind="failed"
             ),
             is_new_ip=int(new_ip),
             is_new_device=int(new_device),
@@ -147,6 +147,9 @@ class FeatureExtractor:
             minutes_since_unfamiliar_login=state.minutes_since_unfamiliar_login(
                 at, config.unfamiliar_login_lookback
             ),
+            sensitive_access_count_30m=state.count_before(
+                at, config.sensitive_window, kind="sensitive"
+            ),
         )
 
     def _frequency_ratio(self, state: UserState, frequency: int) -> float:
@@ -162,5 +165,6 @@ class FeatureExtractor:
             failed_login=event_type is EventType.LOGIN_FAILED,
             unfamiliar_login=event_type is EventType.LOGIN_SUCCESS
             and (features.is_new_ip or features.is_new_device),
+            sensitive=features.is_sensitive_resource == 1,
             keep=self._config.frequency_window,
         )

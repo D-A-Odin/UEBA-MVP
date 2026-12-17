@@ -1,0 +1,73 @@
+# Risk-score model: R(e) = w_context * C(e) + w_behavioural * B(e) + w_ml * M(e)
+#
+# C(e) is the contextual score (expert rules against the user's profile),
+# B(e) the behavioural score (the user's recent activity), M(e) the score of an
+# Isolation Forest trained on normal events. Factor weights are probabilities
+# in [0, 1]; factors of one component are combined as noisy-OR.
+
+weights:
+  context: 0.40
+  behavioural: 0.35
+  ml: 0.25
+
+threshold: 0.70 # an event is an alert when R >= threshold
+
+context:
+  sensitivity_multipliers: # the profile's risk_sensitivity scales the contextual score
+    low: 0.9
+    medium: 1.0
+    high: 1.1
+  privileged_boost: 1.15 # a deviation of an administrator account matters more
+  large_export_bytes: 50000000 # a bigger export is a factor of its own
+
+  factors: # weight of each factor; *_privileged applies to administrators
+    outside_work_time: 0.30
+    new_ip: 0.30
+    new_device: 0.35
+    external_ip: 0.25
+    sensitive_resource: 0.30
+    sensitive_resource_privileged: 0.10
+    rare_action: 0.25
+    export: 0.10 # any export: data leaves the system
+    privilege_change: 0.70 # an ordinary user changing roles is a critical action
+    privilege_change_privileged: 0.10
+    large_export: 0.50
+
+behavioural:
+  failed_logins_full: 5 # this many failed logins in 10 minutes give the factor its full strength
+  frequency_tau: 1.5 # how quickly an hourly count above the usual load turns into a burst
+  sequence_tau_minutes: 60 # how fast the link to an unfamiliar login fades
+  sensitive_streak_full: 3 # this many accesses to sensitive resources in 30 minutes give the factor its full strength
+
+  factors:
+    failed_logins: 0.90
+    frequency_burst: 0.60
+    unusual_login_hour: 0.50
+    after_unfamiliar_login: 0.70
+    sensitive_streak: 0.70 # applies to ordinary users only
+
+ml:
+  enabled: true
+  # Eight features by default: Isolation Forest weakens as dimensions grow.
+  # Any of these may be listed instead: login_hour_sin, login_hour_cos, is_work_time,
+  # failed_login_count_10m, is_new_ip, is_new_device, event_frequency_1h, frequency_ratio,
+  # privileged_user, is_unusual_login_hour, is_rare_action, is_sensitive_resource,
+  # is_external_ip, log_size_bytes, unfamiliar_login_closeness, event_type_login_success,
+  # event_type_login_failed, event_type_file_access, event_type_data_export,
+  # event_type_privilege_change
+  features:
+    - login_hour_sin
+    - login_hour_cos
+    - is_work_time
+    - failed_login_count_10m
+    - event_frequency_1h
+    - is_new_ip
+    - is_sensitive_resource
+    - log_size_bytes
+  training_window_days: 5 # the model is trained on the first days of the stream
+  training_label: normal # normal: only events labelled normal train the model; any: all of them
+  n_estimators: 200
+  max_samples: 256
+  seed: 42
+  low_quantile: 0.95 # training events below this quantile of forest scores map to M = 0
+  high_quantile: 1.0 # the most unusual training event maps to M = 1

@@ -16,6 +16,8 @@ class UserState:
     recent: deque[datetime] = field(default_factory=deque)
     # failed logins, kept the same way
     failed_logins: deque[datetime] = field(default_factory=deque)
+    # accesses to sensitive resources, kept the same way
+    sensitive_access: deque[datetime] = field(default_factory=deque)
     # last successful login from an unseen address or device
     unfamiliar_login_at: datetime | None = None
     # start of the hour being counted
@@ -28,9 +30,17 @@ class UserState:
     # weight of the newest hour in the smoothed rate
     rate_alpha: float = 0.3
 
-    def count_before(self, at: datetime, window: timedelta, *, failed_only: bool = False) -> int:
-        """Events of this user inside ``(at - window, at]``, the current event excluded."""
-        stamps = self.failed_logins if failed_only else self.recent
+    def count_before(self, at: datetime, window: timedelta, *, kind: str = "all") -> int:
+        """Events of this user inside ``(at - window, at]``, the current event excluded.
+
+        kind selects which events count: every event, failed logins only or
+        accesses to sensitive resources only.
+        """
+        stamps = {
+            "all": self.recent,
+            "failed": self.failed_logins,
+            "sensitive": self.sensitive_access,
+        }[kind]
         since = at - window
         return sum(since < stamp <= at for stamp in stamps)
 
@@ -51,13 +61,17 @@ class UserState:
         failed_login: bool,
         unfamiliar_login: bool,
         keep: timedelta,
+        sensitive: bool = False,
     ) -> None:
         """Record an event; entries older than ``keep`` leave the sliding windows."""
         self._add(self.recent, at)
         if failed_login:
             self._add(self.failed_logins, at)
+        if sensitive:
+            self._add(self.sensitive_access, at)
         self._prune(self.recent, at - keep)
         self._prune(self.failed_logins, at - keep)
+        self._prune(self.sensitive_access, at - keep)
         self._count_hour(at)
         if unfamiliar_login:
             self.unfamiliar_login_at = at

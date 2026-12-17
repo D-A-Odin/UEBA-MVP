@@ -168,19 +168,34 @@ def test_failed_logins_are_counted_separately():
     observe(state, at(10, 0), failed=True)
     observe(state, at(10, 1))
 
-    assert state.count_before(at(10, 2), timedelta(minutes=10), failed_only=True) == 1
+    assert state.count_before(at(10, 2), timedelta(minutes=10), kind="failed") == 1
     assert state.count_before(at(10, 2), timedelta(minutes=10)) == 2
 
 
-def test_old_events_leave_both_windows():
+def test_sensitive_accesses_are_counted_in_their_own_window():
+    state = UserState()
+    keep = timedelta(hours=1)
+    state.observe(at(10, 0), failed_login=False, unfamiliar_login=False, keep=keep, sensitive=True)
+    state.observe(at(10, 1), failed_login=False, unfamiliar_login=False, keep=keep)
+    state.observe(at(10, 40), failed_login=False, unfamiliar_login=False, keep=keep)
+
+    window = timedelta(minutes=30)
+    assert state.count_before(at(10, 45), window, kind="sensitive") == 0  # 10:00 is 45 minutes back
+    assert state.count_before(at(10, 25), window, kind="sensitive") == 1
+    assert state.count_before(at(10, 25), window) == 2  # every event, the sensitive one included
+
+
+def test_old_events_leave_every_window():
     state = UserState()
     for minute in (0, 10, 20):
         observe(state, at(10, minute), failed=True)
 
+    state.observe(at(10, 30), failed_login=False, unfamiliar_login=False, keep=KEEP, sensitive=True)
     observe(state, at(13, 0))
 
     assert list(state.recent) == [at(13, 0)]
     assert not state.failed_logins
+    assert not state.sensitive_access
 
 
 def test_a_late_event_does_not_distort_the_counts():
@@ -230,6 +245,7 @@ def test_an_ordinary_morning_login_is_quiet(baseline):
     assert features.frequency_ratio == 1.0  # nothing is known about the user's pace yet
     assert (features.privileged_user, features.event_type) == (0, "login_success")
     assert (features.size_bytes, features.minutes_since_unfamiliar_login) == (0, -1)
+    assert features.sensitive_access_count_30m == 0
 
 
 def test_brute_force_builds_up_failed_attempts(baseline):
@@ -310,6 +326,21 @@ def test_sensitive_resources_are_flagged_for_every_event_type(baseline):
 
     assert (read.is_sensitive_resource, export.is_sensitive_resource) == (1, 1)
     assert (read.size_bytes, export.size_bytes) == (0, 250_000_000)
+
+
+def test_sensitive_accesses_pile_up_within_half_an_hour(baseline):
+    reads = [
+        make_event(at(12, minute), EventType.FILE_ACCESS, resource=SENSITIVE)
+        for minute in (0, 2, 5)
+    ]
+    reads.append(make_event(at(12, 28), EventType.FILE_ACCESS, resource=SENSITIVE))
+    reads.append(
+        make_event(at(12, 34), EventType.FILE_ACCESS, resource=SENSITIVE)
+    )  # 12:00 and 12:02 are out
+
+    features = run(baseline, *reads)
+
+    assert [item.sensitive_access_count_30m for item in features] == [0, 1, 2, 3, 2]
 
 
 def test_service_account_is_at_work_at_night(baseline):

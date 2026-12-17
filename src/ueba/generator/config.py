@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 import yaml
 
+from ueba.config import build_section, validate_section
 from ueba.domain.profile import Role
 
 ATTACK_TYPES = (
@@ -21,41 +22,6 @@ ATTACK_TYPES = (
     "insider_exfiltration",
 )
 ANOMALY_KINDS = ("night_login", "new_ip", "new_device", "unusual_action")
-
-T = TypeVar("T")
-
-
-def _build(cls: type[T], data: dict[str, Any]) -> T:
-    """Build a config section from a mapping.
-
-    Unknown keys are rejected, so a typo in the YAML does not silently fall
-    back to a default. Top-level lists become tuples.
-    """
-    if not isinstance(data, dict):
-        raise ValueError(f"{cls.__name__}: expected a mapping, got {type(data).__name__}")
-    unknown = sorted(set(data) - {field.name for field in fields(cls)})
-    if unknown:
-        raise ValueError(f"{cls.__name__}: unknown keys {unknown}")
-    kwargs: dict[str, Any] = {}
-    for field in fields(cls):
-        if field.name in data:
-            value = data[field.name]
-            kwargs[field.name] = tuple(value) if isinstance(value, list) else value
-        elif field.default is MISSING:
-            raise ValueError(f"{cls.__name__}: missing key {field.name!r}")
-    return cls(**kwargs)
-
-
-def _validate(section: str, config: Any) -> None:
-    """Shared checks: rates and shares in [0, 1], ranges with a sane order of bounds."""
-    for field in fields(config):
-        value = getattr(config, field.name)
-        if field.name.endswith(("_rate", "_share")) and not 0.0 <= value <= 1.0:
-            raise ValueError(f"{section}.{field.name} must be in [0, 1], got {value}")
-        if isinstance(value, tuple) and len(value) == 2 and value[0] > value[1]:
-            raise ValueError(
-                f"{section}.{field.name}: lower bound {value[0]} is above upper bound {value[1]}"
-            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +35,7 @@ class PeriodConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PeriodConfig:
-        return _build(
+        return build_section(
             cls,
             {**data, "start": date.fromisoformat(str(data["start"])), "days": int(data["days"])},
         )
@@ -94,7 +60,7 @@ class NetworksConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> NetworksConfig:
-        return _build(cls, data)
+        return build_section(cls, data)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +72,7 @@ class ResourcesConfig:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ResourcesConfig:
         departments = {dept: tuple(paths) for dept, paths in data["by_department"].items()}
-        return _build(cls, {**data, "by_department": departments})
+        return build_section(cls, {**data, "by_department": departments})
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +101,7 @@ class OrganisationConfig:
         }
         rest["networks"] = NetworksConfig.from_dict(data["networks"])
         rest["resources"] = ResourcesConfig.from_dict(data["resources"])
-        return _build(cls, rest)
+        return build_section(cls, rest)
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +127,7 @@ class BehaviourConfig:
     service_events_per_batch: tuple[int, int] = (3, 8)
 
     def __post_init__(self) -> None:
-        _validate("behaviour", self)
+        validate_section("behaviour", self)
         if self.work_start[1] >= self.work_end[0]:
             raise ValueError("behaviour: work_start must end before work_end begins")
 
@@ -187,7 +153,7 @@ class BruteForceConfig:
     night_share: float = 0.5
 
     def __post_init__(self) -> None:
-        _validate("attacks.brute_force", self)
+        validate_section("attacks.brute_force", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,7 +161,7 @@ class AnomalousLoginConfig:
     read_rate: float = 0.5
 
     def __post_init__(self) -> None:
-        _validate("attacks.anomalous_login", self)
+        validate_section("attacks.anomalous_login", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,7 +172,7 @@ class DataExfiltrationConfig:
     night_share: float = 0.5
 
     def __post_init__(self) -> None:
-        _validate("attacks.data_exfiltration", self)
+        validate_section("attacks.data_exfiltration", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +181,7 @@ class PrivilegeEscalationConfig:
     night_share: float = 0.3
 
     def __post_init__(self) -> None:
-        _validate("attacks.privilege_escalation", self)
+        validate_section("attacks.privilege_escalation", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,7 +193,7 @@ class CompromisedAccountConfig:
     night_share: float = 0.5
 
     def __post_init__(self) -> None:
-        _validate("attacks.compromised_account", self)
+        validate_section("attacks.compromised_account", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,7 +204,7 @@ class InsiderExfiltrationConfig:
     night_share: float = 0.0  # an insider works under cover of the working day
 
     def __post_init__(self) -> None:
-        _validate("attacks.insider_exfiltration", self)
+        validate_section("attacks.insider_exfiltration", self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,7 +225,7 @@ class AttacksConfig:
                 f"attacks.counts: unknown attack types {unknown}, expected {ATTACK_TYPES}"
             )
         sections = {
-            name: _build(section, data.get(name, {}))
+            name: build_section(section, data.get(name, {}))
             for name, section in (
                 ("brute_force", BruteForceConfig),
                 ("anomalous_login", AnomalousLoginConfig),
@@ -272,7 +238,7 @@ class AttacksConfig:
         counts = {name: int(data.get("counts", {}).get(name, 0)) for name in ATTACK_TYPES}
         if any(count < 0 for count in counts.values()):
             raise ValueError("attacks.counts must be non-negative")
-        return _build(cls, {"counts": counts, **sections})
+        return build_section(cls, {"counts": counts, **sections})
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,14 +259,14 @@ class GeneratorConfig:
             raise ValueError(f"GeneratorConfig: missing keys {missing}")
         # Sections with defaults are read with .get(), so that _build reports a
         # missing section instead of a bare KeyError.
-        return _build(
+        return build_section(
             cls,
             {
                 "seed": int(data["seed"]),
                 "period": PeriodConfig.from_dict(data["period"]),
                 "organisation": OrganisationConfig.from_dict(data["organisation"]),
-                "behaviour": _build(BehaviourConfig, data.get("behaviour", {})),
-                "anomalies": _build(AnomaliesConfig, data.get("anomalies", {})),
+                "behaviour": build_section(BehaviourConfig, data.get("behaviour", {})),
+                "anomalies": build_section(AnomaliesConfig, data.get("anomalies", {})),
                 "attacks": AttacksConfig.from_dict(data.get("attacks", {})),
             },
         )
