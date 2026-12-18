@@ -164,6 +164,7 @@ class ScorerService:
     ) -> list[EnrichedEvent]:
         """Score up to ``batch`` enriched events and publish them; returns what was scored.
 
+        A quiet topic costs nothing: the model is not asked about an empty batch.
         Given ``until_full`` (whether the stage before is through), the batch is
         waited for: the weights are then corrected after every ``batch`` events,
         whatever the pace of the stream.
@@ -171,6 +172,8 @@ class ScorerService:
         messages = (
             _full(source, batch, timeout, until_full) if until_full else source.poll(batch, timeout)
         )
+        if not messages:
+            return []
         items = [EnrichedEvent.from_dict(decode(message.value)) for message in messages]
         scored = self._pipeline.score_items(items)
         for item, assessment in zip(items, scored, strict=True):

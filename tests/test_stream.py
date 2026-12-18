@@ -302,6 +302,26 @@ def test_the_scorer_scores_a_batch_and_publishes_an_explanation(baseline, small_
     assert all(set(record) == {"event", "features", "risk"} for record in published)
 
 
+class CountingScorer(SilentScorer):
+    """The silent model, counting how many times it was asked."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def score_many(self, features) -> list[float]:
+        self.calls += 1
+        return list(super().score_many(features))
+
+
+def test_a_quiet_topic_costs_the_model_nothing(baseline, small_risk):
+    broker = InProcessBroker(clock=FakeClock())
+    model = CountingScorer()
+    service = ScorerService(RiskPipeline(baseline, small_risk, ml=model), broker.producer())
+
+    assert service.step(broker.consumer(ENRICHED), batch=10, timeout=0) == []
+    assert model.calls == 0
+
+
 def test_the_writer_stores_what_it_reads_and_counts_the_alerts(baseline, small_risk):
     broker = InProcessBroker(clock=FakeClock())
     raw = raw_topic(broker, [line_of(event(0, label=Label.ATTACK))])
