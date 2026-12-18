@@ -15,14 +15,18 @@ import numpy as np
 from ueba.domain.events import SecurityEvent
 from ueba.pipeline.baseline import Baseline
 from ueba.pipeline.enrich import Enricher
+from ueba.pipeline.learning import ProfileLearningConfig
+from ueba.pipeline.risk.adaptation import AdaptationConfig
 from ueba.pipeline.risk.config import RiskConfig
 from ueba.pipeline.risk.ml import Scorer
+from ueba.pipeline.risk.model import RiskWeights
 from ueba.pipeline.runner import RiskPipeline
 from ueba.storage.base import Sink
 from ueba.transport.base import ENRICHED, RAW, SCORED
 from ueba.transport.inprocess import InProcessBroker
 
 from . import DEFAULT_BATCH
+from .feedback import FeedbackStore
 from .replay import ReplayConfig, Replayer
 from .services import EnricherService, ScorerService, WriterService
 
@@ -48,6 +52,9 @@ class StreamReport:
     p99: float
     training: dict[str, Any]
     alerts: dict[str, dict[str, int]]  # per label: flagged, out of how many
+    corrections: int = 0  # of the weights, over the run
+    learned: int = 0  # profile updates over the run
+    weights_at_end: RiskWeights | None = None  # None when the weights did not adapt
 
 
 def read_lines(lines: Iterable[str | bytes]) -> tuple[list[SecurityEvent], list[bytes]]:
@@ -84,11 +91,19 @@ def run_stream(
     speed: float = 0.0,
     batch: int = DEFAULT_BATCH,
     ml: Scorer | None = None,
+    adaptation: AdaptationConfig | None = None,
+    learning: ProfileLearningConfig | None = None,
 ) -> StreamReport:
     """Play the dataset through the stream and store what comes out.
 
     The ML component is trained on the opening days of the dataset unless a
     trained model is passed in, as a live service would load one from disk.
+
+    With ``adaptation`` or ``learning`` the scorer takes feedback: the labels
+    of the dataset, due a delay after their events, as the confirmations of an
+    analyst would be. The weights are corrected after every full batch, so the
+    run does not depend on the pace of the stream. The baseline and the weights
+    are left as they were found.
     """
     events, broken = read_lines(lines)
     training: dict[str, Any] = {}
@@ -99,11 +114,22 @@ def run_stream(
             baseline, risk, [event for event in events if event.timestamp < end]
         )
 
+    # Each service that adapts gets its own copy of the verdicts: a verdict is handed out once.
     broker = InProcessBroker()
     producer = broker.producer()
     replayer = Replayer(producer, ReplayConfig(speed))
-    enricher = EnricherService(Enricher(baseline), producer)
-    scorer = ScorerService(RiskPipeline(baseline, risk, ml=model), producer)
+    enricher = EnricherService(
+        Enricher(baseline),
+        producer,
+        learning=learning,
+        feedback=FeedbackStore(events, learning.feedback_delay) if learning else None,
+    )
+    scorer = ScorerService(
+        RiskPipeline(baseline, risk, ml=model),
+        producer,
+        adaptation=adaptation,
+        feedback=FeedbackStore(events, adaptation.feedback_delay) if adaptation else None,
+    )
     writer = WriterService(sink, {event.event_id: event.label for event in events})
     raw, enriched, scored = (broker.consumer(name) for name in (RAW, ENRICHED, SCORED))
     stages = [
@@ -125,6 +151,10 @@ def run_stream(
             producer.send(RAW, "", value)
         replayer.run(events)
 
+    def upstream(index: int) -> Callable[[], bool]:
+        """Whether the stage before is through: a service waits for a full batch until then."""
+        return lambda: stages[index].is_set()
+
     def pump(index: int, step: Callable[[], int]) -> None:
         """Run a service until its topic is drained after the stage before it is through."""
         while step() or not stages[index - 1].is_set():
@@ -134,12 +164,26 @@ def run_stream(
         threading.Thread(target=guard, args=(0, play), name="replayer"),
         threading.Thread(
             target=guard,
-            args=(1, lambda: pump(1, lambda: enricher.step(raw, batch))),
+            args=(
+                1,
+                lambda: pump(
+                    1,
+                    lambda: enricher.step(raw, batch, until_full=upstream(0) if learning else None),
+                ),
+            ),
             name="enricher",
         ),
         threading.Thread(
             target=guard,
-            args=(2, lambda: pump(2, lambda: len(scorer.step(enriched, batch)))),
+            args=(
+                2,
+                lambda: pump(
+                    2,
+                    lambda: len(
+                        scorer.step(enriched, batch, until_full=upstream(1) if adaptation else None)
+                    ),
+                ),
+            ),
             name="scorer",
         ),
         threading.Thread(
@@ -164,7 +208,7 @@ def run_stream(
         else (0.0, 0.0, 0.0)
     )
     writer.close()
-    return StreamReport(
+    report = StreamReport(
         sent=len(events) + len(broken),
         rejected=sum(enricher.report.rejected.values()),
         stored=writer.stored,
@@ -175,4 +219,10 @@ def run_stream(
         p99=p99,
         training=training,
         alerts=writer.alerts,
+        corrections=scorer.corrections,
+        learned=enricher.learned,
+        weights_at_end=scorer.weights if adaptation is not None else None,
     )
+    enricher.restore()
+    scorer.restore()
+    return report

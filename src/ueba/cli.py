@@ -12,6 +12,7 @@ from ueba.generator.config import GeneratorConfig
 from ueba.generator.timeline import build_dataset, format_summary, summarize, write_dataset
 from ueba.pipeline.baseline import Baseline
 from ueba.pipeline.enrich import enrich_file, raw_lines
+from ueba.pipeline.risk.adaptation import STEPS
 from ueba.pipeline.risk.config import RiskConfig
 from ueba.pipeline.runner import alert_counts, format_alert_counts, score_file
 
@@ -82,6 +83,8 @@ def _run(args: argparse.Namespace) -> int:
 
 def _stream(args: argparse.Namespace) -> int:
     try:
+        from ueba.pipeline.learning import ProfileLearningConfig
+        from ueba.pipeline.risk.adaptation import AdaptationConfig
         from ueba.storage.jsonl import CountingSink, JsonlSink
         from ueba.stream.run import run_stream
     except ImportError as exc:
@@ -97,7 +100,16 @@ def _stream(args: argparse.Namespace) -> int:
         )
         return 2
     sink = JsonlSink(args.out) if args.out else CountingSink()
-    report = run_stream(lines, baseline, config, sink, speed=args.speed, batch=args.batch)
+    report = run_stream(
+        lines,
+        baseline,
+        config,
+        sink,
+        speed=args.speed,
+        batch=args.batch,
+        adaptation=AdaptationConfig(step=args.adapt) if args.adapt else None,
+        learning=ProfileLearningConfig() if args.learn else None,
+    )
     if args.out:
         print(f"Stored {report.stored} scored events in {args.out}")
     print(
@@ -114,10 +126,21 @@ def _stream(args: argparse.Namespace) -> int:
             f"ML model trained on {training['events']} events "
             f"from {training['days']} days ({training['from']} .. {training['to']})"
         )
+    if args.adapt:
+        print(
+            f"Weights: {_weights(config.weights)} -> {_weights(report.weights_at_end)} "
+            f"after {report.corrections} corrections by the feedback"
+        )
+    if args.learn:
+        print(f"Profiles: {report.learned} updates by the confirmed ordinary events")
     print(f"Alerts by label: {format_alert_counts(report.alerts)}")
     if report.rejected:
         print(f"Rejected {report.rejected} of {report.sent} records")
     return 0
+
+
+def _weights(weights) -> str:
+    return f"({weights.context:.2f}, {weights.behavioural:.2f}, {weights.ml:.2f})"
 
 
 def _evaluate(args: argparse.Namespace) -> int:
@@ -302,6 +325,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--out",
         default=None,
         help="store the scored events as JSONL at this path; by default nothing is stored",
+    )
+    stream.add_argument(
+        "--adapt",
+        choices=STEPS,
+        help="correct the weights by the feedback on past events: the way to choose the step",
+    )
+    stream.add_argument(
+        "--learn",
+        action="store_true",
+        help="let the profiles learn from the confirmed ordinary events",
     )
     stream.set_defaults(handler=_stream)
 

@@ -16,8 +16,14 @@ class Enricher:
     """Normalisation and feature extraction in one pass: raw records in, enriched events out."""
 
     def __init__(self, baseline: Baseline, config: FeatureConfig | None = None) -> None:
+        self._baseline = baseline
         self.normalizer = Normalizer()
         self.extractor = FeatureExtractor(baseline, config)
+
+    @property
+    def baseline(self) -> Baseline:
+        """The profiles and the environment the features are computed against."""
+        return self._baseline
 
     @property
     def report(self) -> ParseReport:
