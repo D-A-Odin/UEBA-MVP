@@ -8,13 +8,22 @@ import pytest
 import yaml
 
 from ueba.cli import main
-from ueba.evaluation.drift import Setting, Study, StudyConfig, settings, study
+from ueba.evaluation.drift import (
+    ModelSpec,
+    Setting,
+    Study,
+    StudyConfig,
+    _run,
+    models,
+    settings,
+    study,
+)
 from ueba.evaluation.drift_report import write_study
 from ueba.evaluation.scored import collect
 from ueba.generator.config import DriftConfig
 from ueba.generator.timeline import build_dataset
 from ueba.pipeline.baseline import Baseline
-from ueba.pipeline.risk.adaptation import QUALITIES, STEPS
+from ueba.pipeline.risk.adaptation import QUALITIES, STEPS, AdaptationConfig
 from ueba.pipeline.runner import RiskPipeline
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,6 +153,47 @@ def test_the_profiles_learn_the_new_addresses_of_the_drift(small):
     assert learned.stale <= static.stale
 
 
+# --- the two protocols ------------------------------------------------------------
+
+
+def one_dataset(small_org):
+    """The small dataset of the study, with its lines and the first day."""
+    dataset = build_dataset(small_org(), seed=42)
+    lines = [json.dumps(event.to_dict(), ensure_ascii=False) for event in dataset.events]
+    return dataset, lines, dataset.events[0].timestamp.date()
+
+
+def test_chunks_brings_the_model_cold_to_the_change_and_stream_warm(small_org, small_risk):
+    """``chunks``: the first correction falls on the day of the change. ``stream``: before."""
+    dataset, lines, start = one_dataset(small_org)
+    spec = ModelSpec("weights", "weights", AdaptationConfig(step="errors"), None)
+
+    cold = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="chunks")
+    warm = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="stream")
+
+    assert cold.updates[0].day == DRIFT.day
+    assert warm.updates[0].day < DRIFT.day
+    assert len(warm.updates) > len(cold.updates)
+    assert warm.scored.events == cold.scored.events
+    for record in cold.updates + warm.updates:
+        total = record.weights.context + record.weights.behavioural + record.weights.ml
+        assert total == pytest.approx(1.0)
+
+
+def test_the_static_model_scores_the_same_whatever_the_protocol(small_org, small_risk):
+    dataset, lines, start = one_dataset(small_org)
+    spec = models(quick())[0]  # the static model
+
+    cold = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="chunks")
+    warm = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="stream")
+
+    assert cold.updates == warm.updates == []
+    assert (warm.scored.labels == cold.scored.labels).all()
+    assert warm.scored.scores == pytest.approx(cold.scored.scores, abs=1e-6)  # the wire rounds
+    threshold = small_risk.threshold
+    assert ((warm.scored.scores >= threshold) == (cold.scored.scores >= threshold)).all()
+
+
 # --- the settings of the sensitivity ---------------------------------------------
 
 
@@ -180,6 +230,7 @@ def test_each_setting_runs_once():
         ({"steps": ("guess",)}, "steps"),
         ({"qualities": ()}, "qualities"),
         ({"qualities": ("recall",)}, "qualities"),
+        ({"protocol": "live"}, "protocol"),
     ],
 )
 def test_the_config_rejects_what_it_cannot_work_with(overrides, message):
@@ -204,6 +255,7 @@ def test_the_shipped_config_loads():
     assert config.alphas == (0.7, 0.8, 0.9)  # the range the thesis names
     assert config.steps == STEPS and config.qualities == QUALITIES
     assert config.feedback_delay_hours == 24 and config.window_events == 2000
+    assert config.protocol == "chunks"
 
 
 def test_a_config_with_a_typo_is_rejected(tmp_path):
@@ -338,6 +390,34 @@ def test_adapt_command_can_run_one_seed_and_one_drift(configs, tmp_path):
     assert "| Seed выбора | 42 |" in text
     assert "| Контрольные seed | нет |" in text
     assert "Сценарий «unregistered»" not in text
+
+
+def test_adapt_command_keeps_the_stream_protocol_apart(configs, tmp_path, monkeypatch):
+    """Without ``--out`` the chunk tables go to reports/, the stream ones to reports/stream/."""
+    monkeypatch.chdir(tmp_path)
+    common = [
+        "adapt",
+        "--config",
+        str(configs["study"]),
+        "--generator",
+        str(configs["generator"]),
+        "--risk-config",
+        str(configs["risk"]),
+        "--seeds",
+        "42",
+        "--drifts",
+        "registered",
+    ]
+
+    assert main([*common, "--protocol", "stream"]) == 0
+    assert main(common) == 0
+
+    reports = tmp_path / "reports"
+    stream = (reports / "stream" / "adaptation.md").read_text(encoding="utf-8")
+    chunks = (reports / "adaptation.md").read_text(encoding="utf-8")
+    assert "| Протокол | весь датасет через поток" in stream
+    assert "| Протокол | обучающие дни" in chunks
+    assert (reports / "stream" / "adaptation_models.csv").exists()
 
 
 def test_adapt_command_explains_an_unknown_drift(configs, tmp_path, capsys):

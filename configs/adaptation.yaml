@@ -1,15 +1,22 @@
 # The adaptive model against the static one when the organisation changes.
 #
 # Every seed gets a dataset with the drift of each scenario, generated from
-# configs/generator.yaml and scored chunk by chunk with configs/risk_model.yaml:
-# the way a live service works, with the labels arriving a day late. The report
-# goes to reports/adaptation.md.
+# configs/generator.yaml and scored with configs/risk_model.yaml, with the labels
+# arriving a day late. The report goes to reports/adaptation.md, or to
+# reports/stream/ with the stream protocol.
 
 seeds: [42, 1, 2, 3, 5] # the conclusions are drawn from these
 holdout_seeds: [23, 29, 31] # they only check the conclusions
 
 feedback_delay_hours: 24 # the labels arrive a day late: they stand for the confirmations of an analyst
 window_events: 2000 # how much feedback one update looks at
+
+# How the model is brought to the change. chunks (the default): the training days go as
+# one batch without feedback and the rest chunk by chunk, so the adaptation starts after
+# the window and the model meets the change cold. stream: the whole dataset through the
+# stream services, which take feedback from their first packet — the model meets the
+# change after a week of adapting, as a live service would. Takes longer.
+protocol: chunks
 
 drifts: # the changes the organisation goes through, a week into a fortnight
   registered: # a new office range: in the network inventory, but in nobody's profile

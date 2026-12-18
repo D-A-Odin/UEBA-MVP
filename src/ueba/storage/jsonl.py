@@ -38,3 +38,20 @@ class CountingSink:
 
     def close(self) -> None:
         return None
+
+
+class MemorySink:
+    """Keeps every record as it came: for runs that look at what came out."""
+
+    def __init__(self) -> None:
+        self.records: list[Mapping[str, Any]] = []
+
+    @property
+    def written(self) -> int:
+        return len(self.records)
+
+    def write(self, records: Sequence[Mapping[str, Any]]) -> None:
+        self.records += list(records)
+
+    def close(self) -> None:
+        return None

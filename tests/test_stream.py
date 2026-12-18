@@ -17,8 +17,9 @@ from ueba.pipeline.features import EnrichedEvent, Features
 from ueba.pipeline.learning import ProfileLearningConfig
 from ueba.pipeline.risk.adaptation import AdaptationConfig
 from ueba.pipeline.risk.ml import SilentScorer
+from ueba.pipeline.risk.model import ScoredEvent
 from ueba.pipeline.runner import RiskPipeline, alert_counts, score_lines
-from ueba.storage.jsonl import CountingSink, JsonlSink
+from ueba.storage.jsonl import CountingSink, JsonlSink, MemorySink
 from ueba.stream.feedback import FeedbackStore
 from ueba.stream.replay import ReplayConfig, Replayer
 from ueba.stream.run import read_lines, run_stream
@@ -589,6 +590,46 @@ def test_the_adaptive_stream_takes_the_same_path_whatever_the_pace(lines, small,
     for other in (paced, again):
         assert (other.alerts, other.corrections, other.learned, other.weights_at_end) == path
     assert baseline.profiles == original  # left as it was found, as were the weights
+
+
+def test_a_run_tells_every_correction_of_the_weights(lines, small, small_risk):
+    sink = MemorySink()
+    report = run_stream(
+        lines,
+        Baseline.from_dict(small.baseline),
+        small_risk,
+        sink,
+        adaptation=AdaptationConfig(step="errors"),
+    )
+
+    assert sink.written == report.stored == len(sink.records) == len(lines)
+    assert [record["event"]["event_id"] for record in sink.records] == [
+        json.loads(line)["event_id"] for line in lines
+    ]  # stored in the order they came
+    assert len(report.weight_history) == report.corrections > 0
+    assert report.weight_history[-1].weights == report.weights_at_end
+    moments = [update.at for update in report.weight_history]
+    assert moments == sorted(moments)
+
+
+def test_a_stored_record_comes_back_with_its_ground_truth(small, baseline, small_risk):
+    items = (
+        RiskPipeline(baseline, small_risk, ml=SilentScorer())
+        .process_batch([line_of(event) for event in small.events[:40]])
+        .scored
+    )
+    item = next(item for item in items if item.risk.factors)
+
+    back = ScoredEvent.from_record(item.to_dict(), item.event)
+
+    assert back.event is item.event  # the label and the scenario come from the dataset
+    assert back.features.to_dict() == item.features.to_dict()
+    assert back.risk.score == pytest.approx(item.risk.score, abs=1e-6)  # the wire rounds
+    assert [factor.name for factor in back.risk.factors] == [
+        factor.name for factor in item.risk.factors
+    ]
+    with pytest.raises(ValueError, match="does not belong"):
+        ScoredEvent.from_record(item.to_dict(), small.events[-1])
 
 
 # --- the command -----------------------------------------------------------------

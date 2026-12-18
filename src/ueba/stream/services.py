@@ -23,7 +23,7 @@ from ueba.pipeline.enrich import Enricher
 from ueba.pipeline.features import EnrichedEvent
 from ueba.pipeline.learning import ProfileLearner, ProfileLearningConfig
 from ueba.pipeline.normalize import ParseReport
-from ueba.pipeline.risk.adaptation import AdaptationConfig, WeightAdaptor
+from ueba.pipeline.risk.adaptation import AdaptationConfig, WeightAdaptor, WeightUpdate
 from ueba.pipeline.risk.model import RiskAssessment, RiskWeights, ScoredEvent
 from ueba.pipeline.runner import RiskPipeline
 from ueba.storage.base import Sink
@@ -153,6 +153,11 @@ class ScorerService:
     @property
     def weights(self) -> RiskWeights:
         return self._pipeline.engine.weights
+
+    @property
+    def history(self) -> list[WeightUpdate]:
+        """Every correction of the weights, in order; nothing when they do not adapt."""
+        return list(self._adaptor.history) if self._adaptor is not None else []
 
     def step(
         self,

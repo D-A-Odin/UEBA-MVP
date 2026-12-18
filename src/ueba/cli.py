@@ -7,7 +7,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import replace
 
-from ueba.evaluation.config import POSITIVE_CLASSES
+from ueba.evaluation.config import POSITIVE_CLASSES, PROTOCOLS
 from ueba.generator.config import GeneratorConfig
 from ueba.generator.timeline import build_dataset, format_summary, summarize, write_dataset
 from ueba.pipeline.baseline import Baseline
@@ -221,12 +221,17 @@ def _adapt(args: argparse.Namespace) -> int:
             )
             return 2
         config = replace(config, drifts=chosen)
+    if args.protocol:  # the other way to bring the model to the change
+        config = replace(config, protocol=args.protocol)
+    out = args.out or (  # the stream protocol keeps its tables apart from the chunk ones
+        DEFAULT_REPORTS if config.protocol == "chunks" else f"{DEFAULT_REPORTS}/stream"
+    )
 
     def progress(message: str) -> None:
         print(message, file=sys.stderr, flush=True)
 
     result = study(config, risk, generator, progress=progress)
-    written = write_study(result, args.out)
+    written = write_study(result, out)
     print(f"Report written to {written[0]} ({len(written)} files)")
     for scenario in result.scenarios:
         print(f"Drift {scenario.name!r}: false alarms on ordinary events per seed")
@@ -403,7 +408,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="run only the drift scenarios with these names",
     )
     adapt.add_argument(
-        "--out", default=DEFAULT_REPORTS, help=f"output directory (default: {DEFAULT_REPORTS}/)"
+        "--protocol",
+        choices=PROTOCOLS,
+        help="how the model is brought to the change: chunks (the config's default) adapts "
+        "only after the training window; stream adapts from its first batch and keeps its "
+        "tables in reports/stream",
+    )
+    adapt.add_argument(
+        "--out",
+        help=f"output directory (default: {DEFAULT_REPORTS}/; {DEFAULT_REPORTS}/stream "
+        "for the stream protocol)",
     )
     adapt.set_defaults(handler=_adapt)
     return parser

@@ -2,9 +2,12 @@
 
 Experiment E3 of the plan: do the adaptive weights keep the false alarms down
 after the change, and at what cost in recall? Experiment E5: how much that
-depends on the settings of the weights. Every model sees the same stream chunk
-by chunk, with the labels arriving a day late, as the confirmations of an
-analyst would.
+depends on the settings of the weights. Every model sees the same events with
+the labels arriving a day late, as the confirmations of an analyst would. Two
+protocols bring the model to the change, see ``StudyConfig.protocol``: in
+``chunks`` it has not adapted before the change (the opening days that train
+the ML model pass as one batch, and the weekend follows), in ``stream`` it has
+adapted for a week — the way a live service would.
 """
 
 from __future__ import annotations
@@ -20,15 +23,19 @@ import numpy as np
 import yaml
 
 from ueba.config import build_section
+from ueba.domain.events import SecurityEvent
 from ueba.generator.config import DriftConfig, GeneratorConfig
 from ueba.generator.timeline import Dataset, build_dataset
 from ueba.pipeline.baseline import Baseline
 from ueba.pipeline.learning import ProfileLearningConfig
-from ueba.pipeline.risk.adaptation import QUALITIES, STEPS, AdaptationConfig
+from ueba.pipeline.risk.adaptation import QUALITIES, STEPS, AdaptationConfig, WeightUpdate
 from ueba.pipeline.risk.config import RiskConfig
-from ueba.pipeline.risk.model import COMPONENTS, RiskWeights, weight_grid
+from ueba.pipeline.risk.model import COMPONENTS, RiskWeights, ScoredEvent, weight_grid
 from ueba.pipeline.runner import DEFAULT_CHUNK, RiskPipeline
+from ueba.storage.jsonl import MemorySink
+from ueba.stream.run import run_stream
 
+from .config import PROTOCOLS
 from .experiment import environment
 from .scored import Scored, collect
 from .sweep import ThresholdSummary, masked_row, summarise
@@ -51,6 +58,13 @@ class StudyConfig:
     alphas, intervals, steps, qualities: the settings of the weights that the
         sensitivity goes over. The interval is the number of events between two
         updates, the size of a chunk of the stream.
+    protocol: how the model is brought to the change. ``chunks``: the opening
+        days that train the ML model go as one batch without feedback, the rest
+        chunk by chunk — the adaptation starts after the window, and with a
+        weekend right behind the window the model meets the change cold.
+        ``stream``: the whole dataset through the services of ``ueba.stream``,
+        which take feedback from their first batch — the model meets the change
+        with a week of adaptation behind it, as a live service would.
     """
 
     seeds: tuple[int, ...]
@@ -62,6 +76,7 @@ class StudyConfig:
     intervals: tuple[int, ...] = (250, 500, 1000)
     steps: tuple[str, ...] = STEPS
     qualities: tuple[str, ...] = QUALITIES
+    protocol: str = "chunks"
 
     def __post_init__(self) -> None:
         if not self.seeds or not self.drifts:
@@ -89,6 +104,8 @@ class StudyConfig:
         ):
             if not values or sorted(set(values) - set(allowed)):
                 raise ValueError(f"{name} must be picked from {allowed}, got {values}")
+        if self.protocol not in PROTOCOLS:
+            raise ValueError(f"protocol must be one of {PROTOCOLS}, got {self.protocol!r}")
 
     @property
     def delay(self) -> timedelta:
@@ -332,7 +349,8 @@ def study(
 ) -> Study:
     """Run every model on every dataset of every drift, then the sensitivity.
 
-    ``progress`` is told what is going on: the whole run takes a few minutes.
+    ``progress`` is told what is going on: the whole run takes a few minutes with
+    the ``chunks`` protocol and longer with ``stream``.
     """
 
     def say(message: str) -> None:
@@ -345,6 +363,7 @@ def study(
 
     specs = models(config)
     threshold = risk.threshold
+    protocol = config.protocol
     scenarios: list[Scenario] = []
     kept: list[tuple[list[str], dict[str, Any], frozenset[str]]] = []  # 1st drift, selection
     for name, drift in config.drifts:
@@ -363,7 +382,16 @@ def study(
                     kept.append((lines, dataset.baseline, changed))
                 for spec in specs:
                     runs[group][spec.name].append(
-                        _run(lines, dataset.baseline, risk, seed, spec, start, changed)
+                        _run(
+                            lines,
+                            dataset.baseline,
+                            risk,
+                            seed,
+                            spec,
+                            start,
+                            changed,
+                            protocol=protocol,
+                        )
                     )
         scenarios.append(
             _scenario(name, drift, variant.period.days, runs, threshold, specs, risk.weights)
@@ -392,6 +420,7 @@ def study(
                 generator.period.start,
                 changed,
                 chunk=setting.interval,
+                protocol=protocol,
             )
             for (lines, baseline, changed), seed in zip(kept, config.seeds, strict=True)
         ]
@@ -412,6 +441,49 @@ def study(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Items:
+    """What the stream stored, in the shape ``collect`` reads."""
+
+    scored: list[ScoredEvent]
+
+
+def _score(
+    lines: Sequence[str],
+    baseline: dict[str, Any],
+    risk: RiskConfig,
+    spec: ModelSpec,
+    chunk: int,
+    protocol: str,
+) -> tuple[list[ScoredEvent], Sequence[WeightUpdate]]:
+    """Every event scored the way ``spec`` and ``protocol`` do; the corrections of the weights."""
+    if protocol == "stream":
+        sink = MemorySink()
+        report = run_stream(
+            lines,
+            Baseline.from_dict(baseline),
+            risk,
+            sink,
+            batch=chunk,
+            adaptation=spec.adaptation,
+            learning=spec.learning,
+        )
+        events = {
+            event.event_id: event
+            for event in (SecurityEvent.from_dict(json.loads(line)) for line in lines)
+        }
+        items = [
+            ScoredEvent.from_record(record, events[record["event"]["event_id"]])
+            for record in sink.records
+        ]
+        return items, report.weight_history
+    pipeline = RiskPipeline(Baseline.from_dict(baseline), risk)
+    run = pipeline.process_stream(
+        lines, adaptation=spec.adaptation, learning=spec.learning, chunk=chunk
+    )
+    return run.scored, run.weights
+
+
 def _run(
     lines: Sequence[str],
     baseline: dict[str, Any],
@@ -421,22 +493,20 @@ def _run(
     start: date,
     changed: frozenset[str] = frozenset(),
     chunk: int = DEFAULT_CHUNK,
+    protocol: str = "chunks",
 ) -> _Run:
-    """Score one dataset chunk by chunk, the way ``spec`` does.
+    """Score one dataset the way ``spec`` and ``protocol`` do.
 
     ``changed`` names the users the drift touched; without it no alarm counts
     as theirs.
     """
-    pipeline = RiskPipeline(Baseline.from_dict(baseline), risk)
-    run = pipeline.process_stream(
-        lines, adaptation=spec.adaptation, learning=spec.learning, chunk=chunk
-    )
-    events = [item.event for item in run.scored]
+    items, history = _score(lines, baseline, risk, spec, chunk, protocol)
+    events = [item.event for item in items]
     return _Run(
-        scored=collect(run, seed, "attack"),
+        scored=collect(_Items(items), seed, "attack"),
         days=np.array([(event.timestamp.date() - start).days + 1 for event in events]),
         stale=np.array([event.user_id in changed for event in events]),
-        factors=[tuple(factor.name for factor in item.risk.factors) for item in run.scored],
+        factors=[tuple(factor.name for factor in item.risk.factors) for item in items],
         updates=[
             WeightRecord(
                 (update.at.date() - start).days + 1,
@@ -444,7 +514,7 @@ def _run(
                 update.quality,
                 update.events,
             )
-            for update in run.weights
+            for update in history
         ],
     )
 

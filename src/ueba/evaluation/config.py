@@ -17,6 +17,12 @@ POSITIVE_CLASSES = ("attack", "attack_or_anomaly")
 #: Which numeric view of an event the forest is compared on.
 FEATURE_SETS = ("default", "all")
 DEFAULT_FEATURE_SETS = (("compact", "default"), ("full", "all"))
+#: How the study of the adaptive models brings the model to the change.
+#: ``chunks``: the opening days that train the ML model go as one batch without
+#: feedback, the rest chunk by chunk — the model meets the change cold.
+#: ``stream``: the whole dataset through the stream services, which take
+#: feedback from their first batch — the model meets it after a week of adapting.
+PROTOCOLS = ("chunks", "stream")
 
 
 @dataclass(frozen=True, slots=True)

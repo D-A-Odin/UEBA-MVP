@@ -25,6 +25,12 @@ WEIGHT_WAYS = ("weights", "weights-precision", "weights-errors")  # the ways to 
 CLOSE = 0.05  # a difference within this share counts as no difference
 COMPONENT_NAMES = {"context": "контекста", "behavioural": "поведения", "ml": "ML-компоненты"}
 LETTERS = "CBM"
+PROTOCOL_TEXT = {
+    "chunks": "обучающие дни — одним пакетом без обратной связи, дальше порциями: адаптация "
+    "начинается после окна обучения, и модель встречает изменение без предыстории",
+    "stream": "весь датасет через поток (`python -m ueba stream`): службы принимают обратную "
+    "связь с первого пакета, и модель встречает изменение с историей адаптации",
+}
 FILES = (
     ("`adaptation_models.csv`", "каждая модель на каждом сценарии: показатели до и после"),
     ("`adaptation_daily.csv`", "ложные тревоги и веса по дням"),
@@ -182,6 +188,7 @@ def _setup_rows(study: Study) -> list[list[str]]:
             f"метки приходят через {config.feedback_delay_hours:g} ч и стоят за подтверждения "
             f"аналитика; одно обновление смотрит на последние {config.window_events} событий",
         ],
+        ["Протокол", PROTOCOL_TEXT[config.protocol]],
         [
             "Адаптация весов",
             f"w ← α·w + (1 − α)·Δ, α = {_alpha_of(study):g} (в диссертации 0.7–0.9); "

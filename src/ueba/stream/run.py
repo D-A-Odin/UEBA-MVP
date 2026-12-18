@@ -16,7 +16,7 @@ from ueba.domain.events import SecurityEvent
 from ueba.pipeline.baseline import Baseline
 from ueba.pipeline.enrich import Enricher
 from ueba.pipeline.learning import ProfileLearningConfig
-from ueba.pipeline.risk.adaptation import AdaptationConfig
+from ueba.pipeline.risk.adaptation import AdaptationConfig, WeightUpdate
 from ueba.pipeline.risk.config import RiskConfig
 from ueba.pipeline.risk.ml import Scorer
 from ueba.pipeline.risk.model import RiskWeights
@@ -55,6 +55,7 @@ class StreamReport:
     corrections: int = 0  # of the weights, over the run
     learned: int = 0  # profile updates over the run
     weights_at_end: RiskWeights | None = None  # None when the weights did not adapt
+    weight_history: tuple[WeightUpdate, ...] = ()  # every correction, in order
 
 
 def read_lines(lines: Iterable[str | bytes]) -> tuple[list[SecurityEvent], list[bytes]]:
@@ -222,6 +223,7 @@ def run_stream(
         corrections=scorer.corrections,
         learned=enricher.learned,
         weights_at_end=scorer.weights if adaptation is not None else None,
+        weight_history=tuple(scorer.history),
     )
     enricher.restore()
     scorer.restore()

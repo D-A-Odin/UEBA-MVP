@@ -142,6 +142,20 @@ class RiskAssessment:
             ],
         }
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RiskAssessment:
+        """Back from the wire, where every number is rounded to six decimals."""
+        return cls(
+            score=data["score"],
+            threshold=data["threshold"],
+            **data["components"],
+            contributions=data["contributions"],
+            factors=tuple(
+                Factor(item["name"], item["component"], item["strength"], item["standalone"])
+                for item in data["factors"]
+            ),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ScoredEvent:
@@ -157,3 +171,18 @@ class ScoredEvent:
             "features": self.features.to_dict(),
             "risk": self.risk.to_dict(),
         }
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any], event: SecurityEvent) -> ScoredEvent:
+        """A stored record back together with the event of the dataset it came from.
+
+        The wire carries the observable fields only: the ground truth — the label,
+        the scenario — never leaves the dataset, so it is joined by ``event_id``.
+        """
+        if record["event"]["event_id"] != event.event_id:
+            raise ValueError(
+                f"record {record['event']['event_id']} does not belong to {event.event_id}"
+            )
+        return cls(
+            event, Features.from_dict(record["features"]), RiskAssessment.from_dict(record["risk"])
+        )
