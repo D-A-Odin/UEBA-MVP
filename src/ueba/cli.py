@@ -10,7 +10,9 @@ from dataclasses import replace
 from ueba.evaluation.config import POSITIVE_CLASSES
 from ueba.generator.config import GeneratorConfig
 from ueba.generator.timeline import build_dataset, format_summary, summarize, write_dataset
-from ueba.pipeline.enrich import enrich_file
+from ueba.pipeline.baseline import Baseline
+from ueba.pipeline.enrich import enrich_file, raw_lines
+from ueba.pipeline.risk.config import RiskConfig
 from ueba.pipeline.runner import alert_counts, format_alert_counts, score_file
 
 DEFAULT_CONFIG = "configs/generator.yaml"
@@ -20,6 +22,7 @@ DEFAULT_BASELINE = "data/baseline.json"
 DEFAULT_ENRICHED = "data/enriched.jsonl"
 DEFAULT_RISK_CONFIG = "configs/risk_model.yaml"
 DEFAULT_SCORED = "data/scored.jsonl"
+DEFAULT_STREAM_BATCH = 500
 DEFAULT_EVALUATION_CONFIG = "configs/evaluation.yaml"
 DEFAULT_STUDY_CONFIG = "configs/adaptation.yaml"
 DEFAULT_REPORTS = "reports"
@@ -74,6 +77,46 @@ def _run(args: argparse.Namespace) -> int:
     if run.report.rejected:
         rejected = sum(run.report.rejected.values())
         print(f"Rejected {rejected} of {run.report.total} records")
+    return 0
+
+
+def _stream(args: argparse.Namespace) -> int:
+    try:
+        from ueba.storage.jsonl import CountingSink, JsonlSink
+        from ueba.stream.run import run_stream
+    except ImportError as exc:
+        print(f'Missing dependency: {exc.name}. Run: pip install -e ".[ml]"', file=sys.stderr)
+        return 2
+    try:
+        config = RiskConfig.load(args.config)
+        baseline = Baseline.load(args.baseline)
+        lines = list(raw_lines(args.data))
+    except FileNotFoundError as exc:
+        print(
+            f"File not found: {exc.filename}. Run 'python -m ueba generate' first.", file=sys.stderr
+        )
+        return 2
+    sink = JsonlSink(args.out) if args.out else CountingSink()
+    report = run_stream(lines, baseline, config, sink, speed=args.speed, batch=args.batch)
+    if args.out:
+        print(f"Stored {report.stored} scored events in {args.out}")
+    print(
+        f"{report.sent} events through the stream in {report.seconds:.2f} s: "
+        f"{report.throughput:.0f} events per second"
+    )
+    print(
+        f"Latency from sending to storing: p50 {report.p50:.1f} ms, "
+        f"p95 {report.p95:.1f} ms, p99 {report.p99:.1f} ms"
+    )
+    training = report.training
+    if training.get("events"):
+        print(
+            f"ML model trained on {training['events']} events "
+            f"from {training['days']} days ({training['from']} .. {training['to']})"
+        )
+    print(f"Alerts by label: {format_alert_counts(report.alerts)}")
+    if report.rejected:
+        print(f"Rejected {report.rejected} of {report.sent} records")
     return 0
 
 
@@ -225,6 +268,42 @@ def build_parser() -> argparse.ArgumentParser:
         "--out", default=DEFAULT_SCORED, help=f"output file (default: {DEFAULT_SCORED})"
     )
     run.set_defaults(handler=_run)
+
+    stream = commands.add_parser(
+        "stream",
+        help="play the dataset through the stream as a live service would: in-process transport",
+    )
+    stream.add_argument(
+        "--data", default=DEFAULT_DATA, help=f"raw events (default: {DEFAULT_DATA})"
+    )
+    stream.add_argument(
+        "--baseline", default=DEFAULT_BASELINE, help=f"user profiles (default: {DEFAULT_BASELINE})"
+    )
+    stream.add_argument(
+        "--config",
+        default=DEFAULT_RISK_CONFIG,
+        help=f"risk model config (default: {DEFAULT_RISK_CONFIG})",
+    )
+    stream.add_argument(
+        "--speed",
+        type=float,
+        default=0.0,
+        help=(
+            "0: as fast as the services keep up (default); 3600: an hour of the dataset per second"
+        ),
+    )
+    stream.add_argument(
+        "--batch",
+        type=int,
+        default=DEFAULT_STREAM_BATCH,
+        help=f"records one step of a service reads (default: {DEFAULT_STREAM_BATCH})",
+    )
+    stream.add_argument(
+        "--out",
+        default=None,
+        help="store the scored events as JSONL at this path; by default nothing is stored",
+    )
+    stream.set_defaults(handler=_stream)
 
     evaluate = commands.add_parser(
         "evaluate", help="judge the model on datasets of several seeds and write a report"

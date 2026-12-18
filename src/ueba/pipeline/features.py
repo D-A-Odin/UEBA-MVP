@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import timedelta
 from typing import Any
 
-from ueba.domain.events import EventType, SecurityEvent
+from ueba.domain.events import OBSERVABLE_FIELDS, EventType, SecurityEvent
 from ueba.domain.profile import UserProfile
 
 from .baseline import Baseline
@@ -73,6 +73,15 @@ class Features:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Features:
+        """Read a feature vector; a missing or an unknown feature is an error."""
+        missing = [name for name in FEATURE_NAMES if name not in data]
+        unknown = sorted(set(data) - set(FEATURE_NAMES))
+        if missing or unknown:
+            raise ValueError(f"features: missing {missing}, unknown {unknown}")
+        return cls(**{name: data[name] for name in FEATURE_NAMES})
+
 
 FEATURE_NAMES: tuple[str, ...] = tuple(field.name for field in fields(Features))
 
@@ -86,6 +95,25 @@ class EnrichedEvent:
 
     def to_dict(self) -> dict[str, Any]:
         return {"event": self.event.to_dict(), "features": self.features.to_dict()}
+
+    def wire(self) -> dict[str, Any]:
+        """The record for the topic: no ground-truth fields, the scorer must not see them.
+
+        The evaluation gets them back by ``event_id`` from the dataset.
+        """
+        return {
+            "event": {
+                name: value
+                for name, value in self.event.to_dict().items()
+                if name in OBSERVABLE_FIELDS
+            },
+            "features": self.features.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EnrichedEvent:
+        """Read a record of the topic."""
+        return cls(SecurityEvent.from_dict(data["event"]), Features.from_dict(data["features"]))
 
 
 class FeatureExtractor:
