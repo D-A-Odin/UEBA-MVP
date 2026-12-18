@@ -2,12 +2,11 @@
 
 Experiment E3 of the plan: do the adaptive weights keep the false alarms down
 after the change, and at what cost in recall? Experiment E5: how much that
-depends on the settings of the weights. Every model sees the same events with
-the labels arriving a day late, as the confirmations of an analyst would. Two
-protocols bring the model to the change, see ``StudyConfig.protocol``: in
-``chunks`` it has not adapted before the change (the opening days that train
-the ML model pass as one batch, and the weekend follows), in ``stream`` it has
-adapted for a week — the way a live service would.
+depends on the settings of the weights. Every model sees the same events through
+the stream services, with the labels arriving a day late, as the confirmations
+of an analyst would. Two protocols bring the service to the change, see
+``StudyConfig.protocol``: in ``warm`` it has adapted for a week, in ``cold`` it
+has just been deployed.
 """
 
 from __future__ import annotations
@@ -31,9 +30,9 @@ from ueba.pipeline.learning import ProfileLearningConfig
 from ueba.pipeline.risk.adaptation import QUALITIES, STEPS, AdaptationConfig, WeightUpdate
 from ueba.pipeline.risk.config import RiskConfig
 from ueba.pipeline.risk.model import COMPONENTS, RiskWeights, ScoredEvent, weight_grid
-from ueba.pipeline.runner import DEFAULT_CHUNK, RiskPipeline
+from ueba.pipeline.runner import DEFAULT_CHUNK
 from ueba.storage.jsonl import MemorySink
-from ueba.stream.run import run_stream
+from ueba.stream.run import run_stream, train
 
 from .config import PROTOCOLS
 from .experiment import environment
@@ -57,14 +56,13 @@ class StudyConfig:
         of them one update looks at; the same for the weights and the profiles.
     alphas, intervals, steps, qualities: the settings of the weights that the
         sensitivity goes over. The interval is the number of events between two
-        updates, the size of a chunk of the stream.
-    protocol: how the model is brought to the change. ``chunks``: the opening
-        days that train the ML model go as one batch without feedback, the rest
-        chunk by chunk — the adaptation starts after the window, and with a
-        weekend right behind the window the model meets the change cold.
-        ``stream``: the whole dataset through the services of ``ueba.stream``,
-        which take feedback from their first batch — the model meets the change
-        with a week of adaptation behind it, as a live service would.
+        updates, the size of a batch of the stream.
+    protocol: how the service is brought to the change. ``warm``: it has run
+        since the first event and meets the change with a week of adaptation
+        behind it. ``cold``: it starts the day after the training window with
+        the trained ML model and meets the change two days later, the way a
+        fresh deployment does. The ML model is trained on the same opening days
+        either way.
     """
 
     seeds: tuple[int, ...]
@@ -76,7 +74,7 @@ class StudyConfig:
     intervals: tuple[int, ...] = (250, 500, 1000)
     steps: tuple[str, ...] = STEPS
     qualities: tuple[str, ...] = QUALITIES
-    protocol: str = "chunks"
+    protocol: str = "warm"
 
     def __post_init__(self) -> None:
         if not self.seeds or not self.drifts:
@@ -349,8 +347,7 @@ def study(
 ) -> Study:
     """Run every model on every dataset of every drift, then the sensitivity.
 
-    ``progress`` is told what is going on: the whole run takes a few minutes with
-    the ``chunks`` protocol and longer with ``stream``.
+    ``progress`` is told what is going on: the whole run takes about twenty minutes.
     """
 
     def say(message: str) -> None:
@@ -456,32 +453,39 @@ def _score(
     chunk: int,
     protocol: str,
 ) -> tuple[list[ScoredEvent], Sequence[WeightUpdate]]:
-    """Every event scored the way ``spec`` and ``protocol`` do; the corrections of the weights."""
-    if protocol == "stream":
-        sink = MemorySink()
-        report = run_stream(
-            lines,
-            Baseline.from_dict(baseline),
-            risk,
-            sink,
-            batch=chunk,
-            adaptation=spec.adaptation,
-            learning=spec.learning,
-        )
-        events = {
-            event.event_id: event
-            for event in (SecurityEvent.from_dict(json.loads(line)) for line in lines)
-        }
-        items = [
-            ScoredEvent.from_record(record, events[record["event"]["event_id"]])
-            for record in sink.records
-        ]
-        return items, report.weight_history
-    pipeline = RiskPipeline(Baseline.from_dict(baseline), risk)
-    run = pipeline.process_stream(
-        lines, adaptation=spec.adaptation, learning=spec.learning, chunk=chunk
+    """The live events scored by the stream the way ``spec`` does; the weight corrections.
+
+    ``warm`` plays the whole dataset. ``cold`` trains the ML model on the opening
+    days, then starts the service the day after them with that model — the way a
+    deployment loads it — and scores only what comes after.
+    """
+    events = [SecurityEvent.from_dict(json.loads(line)) for line in lines]
+    live: Sequence[str] = lines
+    model = None
+    if protocol == "cold":
+        end = events[0].timestamp + timedelta(days=risk.ml.training_window_days)
+        opening = [event for event in events if event.timestamp < end]
+        model, _ = train(Baseline.from_dict(baseline), risk, opening)
+        live = [line for line, event in zip(lines, events, strict=True) if event.timestamp >= end]
+        if not live:
+            raise ValueError("the cold protocol needs events after the training window")
+    sink = MemorySink()
+    report = run_stream(
+        live,
+        Baseline.from_dict(baseline),
+        risk,
+        sink,
+        batch=chunk,
+        ml=model,
+        adaptation=spec.adaptation,
+        learning=spec.learning,
     )
-    return run.scored, run.weights
+    by_id = {event.event_id: event for event in events}
+    items = [
+        ScoredEvent.from_record(record, by_id[record["event"]["event_id"]])
+        for record in sink.records
+    ]
+    return items, report.weight_history
 
 
 def _run(
@@ -493,7 +497,7 @@ def _run(
     start: date,
     changed: frozenset[str] = frozenset(),
     chunk: int = DEFAULT_CHUNK,
-    protocol: str = "chunks",
+    protocol: str = "warm",
 ) -> _Run:
     """Score one dataset the way ``spec`` and ``protocol`` do.
 

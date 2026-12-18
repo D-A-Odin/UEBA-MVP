@@ -123,13 +123,16 @@ class RiskPipeline:
         learning: ProfileLearningConfig | None = None,
         chunk: int = DEFAULT_CHUNK,
     ) -> StreamRun:
-        """Score the way a live service does: in chunks, with the model adapting between them.
+        """Score in chunks with the model adapting between them, all in one thread.
 
-        The opening days go as one batch: they train the ML model. The rest is
-        enriched and scored chunk by chunk, so that a profile learned after one
-        chunk is what the next one is judged against. After every chunk the
-        weights and the profiles take the feedback that has arrived by then.
-        The pipeline is left as it was found.
+        The same adaptation as the stream services of ``ueba.stream``, without
+        the transport. The opening days go as one batch: they train the ML model.
+        The rest is enriched and scored chunk by chunk, so that a profile learned
+        after one chunk is what the next one is judged against. After every chunk
+        the weights and the profiles take the feedback that has arrived by then.
+        Nothing adapts during the opening days, so the model meets a change right
+        behind them cold — which makes this a quick stand-in for the cold start in
+        tests; the study plays the stream itself. The pipeline is left as it was found.
         """
         if chunk < 1:
             raise ValueError("the chunk must hold at least one event")

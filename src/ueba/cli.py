@@ -221,10 +221,10 @@ def _adapt(args: argparse.Namespace) -> int:
             )
             return 2
         config = replace(config, drifts=chosen)
-    if args.protocol:  # the other way to bring the model to the change
+    if args.protocol:  # the other way to bring the service to the change
         config = replace(config, protocol=args.protocol)
-    out = args.out or (  # the stream protocol keeps its tables apart from the chunk ones
-        DEFAULT_REPORTS if config.protocol == "chunks" else f"{DEFAULT_REPORTS}/stream"
+    out = args.out or (  # the cold protocol keeps its tables apart from the warm ones
+        DEFAULT_REPORTS if config.protocol == "warm" else f"{DEFAULT_REPORTS}/cold"
     )
 
     def progress(message: str) -> None:
@@ -410,14 +410,14 @@ def build_parser() -> argparse.ArgumentParser:
     adapt.add_argument(
         "--protocol",
         choices=PROTOCOLS,
-        help="how the model is brought to the change: chunks (the config's default) adapts "
-        "only after the training window; stream adapts from its first batch and keeps its "
-        "tables in reports/stream",
+        help="how the service is brought to the change: warm (the config's default) has "
+        "run for a week; cold starts right after the training window and keeps its tables "
+        "in reports/cold",
     )
     adapt.add_argument(
         "--out",
-        help=f"output directory (default: {DEFAULT_REPORTS}/; {DEFAULT_REPORTS}/stream "
-        "for the stream protocol)",
+        help=f"output directory (default: {DEFAULT_REPORTS}/; {DEFAULT_REPORTS}/cold "
+        "for the cold protocol)",
     )
     adapt.set_defaults(handler=_adapt)
     return parser

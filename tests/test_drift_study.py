@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
@@ -163,35 +164,56 @@ def one_dataset(small_org):
     return dataset, lines, dataset.events[0].timestamp.date()
 
 
-def test_chunks_brings_the_model_cold_to_the_change_and_stream_warm(small_org, small_risk):
-    """``chunks``: the first correction falls on the day of the change. ``stream``: before."""
+def test_warm_has_adapted_for_days_and_cold_has_just_started(small_org, small_risk):
+    """``cold``: the first correction falls on the day of the change. ``warm``: before."""
     dataset, lines, start = one_dataset(small_org)
     spec = ModelSpec("weights", "weights", AdaptationConfig(step="errors"), None)
 
-    cold = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="chunks")
-    warm = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="stream")
+    cold = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="cold")
+    warm = _run(lines, dataset.baseline, small_risk, 42, spec, start)  # the default
 
     assert cold.updates[0].day == DRIFT.day
     assert warm.updates[0].day < DRIFT.day
     assert len(warm.updates) > len(cold.updates)
-    assert warm.scored.events == cold.scored.events
     for record in cold.updates + warm.updates:
         total = record.weights.context + record.weights.behavioural + record.weights.ml
         assert total == pytest.approx(1.0)
 
 
-def test_the_static_model_scores_the_same_whatever_the_protocol(small_org, small_risk):
+def test_the_cold_service_starts_the_day_after_the_training_window(small_org, small_risk):
+    """It scores only what comes after the window; the model and the profiles are the warm ones.
+
+    What a fresh service learns from nothing is the typical hourly load of every
+    user: its behavioural component differs from the warm service's on the first
+    day and converges. The context and the ML components do not differ.
+    """
     dataset, lines, start = one_dataset(small_org)
     spec = models(quick())[0]  # the static model
+    window = small_risk.ml.training_window_days
 
-    cold = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="chunks")
-    warm = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="stream")
+    warm = _run(lines, dataset.baseline, small_risk, 42, spec, start)
+    cold = _run(lines, dataset.baseline, small_risk, 42, spec, start, protocol="cold")
 
-    assert cold.updates == warm.updates == []
-    assert (warm.scored.labels == cold.scored.labels).all()
-    assert warm.scored.scores == pytest.approx(cold.scored.scores, abs=1e-6)  # the wire rounds
-    threshold = small_risk.threshold
-    assert ((warm.scored.scores >= threshold) == (cold.scored.scores >= threshold)).all()
+    assert warm.scored.events == len(dataset.events)
+    assert cold.scored.events < warm.scored.events
+    assert cold.days[0] == window + 1 and (cold.days >= window + 1).all()
+    common = slice(len(warm.scored.scores) - cold.scored.events, None)
+    assert (cold.scored.labels == warm.scored.labels[common]).all()
+    gap = np.abs(cold.scored.components - warm.scored.components[common])
+    assert not gap[:, [0, 2]].any()  # the same ML model, the same profiles
+    first, later = cold.days == window + 1, cold.days > window + 1
+    assert gap[first, 1].max() > 0.1  # the typical load is still to be learnt
+    assert gap[first, 1].max() > gap[later, 1].max()
+
+
+def test_the_cold_protocol_needs_days_after_the_training_window(small_org, small_risk):
+    dataset, lines, start = one_dataset(small_org)
+    first_day = [line for line in lines if json.loads(line)["timestamp"][:10] == start.isoformat()]
+
+    with pytest.raises(ValueError, match="after the training window"):
+        _run(
+            first_day, dataset.baseline, small_risk, 42, models(quick())[0], start, protocol="cold"
+        )
 
 
 # --- the settings of the sensitivity ---------------------------------------------
@@ -255,7 +277,7 @@ def test_the_shipped_config_loads():
     assert config.alphas == (0.7, 0.8, 0.9)  # the range the thesis names
     assert config.steps == STEPS and config.qualities == QUALITIES
     assert config.feedback_delay_hours == 24 and config.window_events == 2000
-    assert config.protocol == "chunks"
+    assert config.protocol == "warm"
 
 
 def test_a_config_with_a_typo_is_rejected(tmp_path):
@@ -392,8 +414,8 @@ def test_adapt_command_can_run_one_seed_and_one_drift(configs, tmp_path):
     assert "Сценарий «unregistered»" not in text
 
 
-def test_adapt_command_keeps_the_stream_protocol_apart(configs, tmp_path, monkeypatch):
-    """Without ``--out`` the chunk tables go to reports/, the stream ones to reports/stream/."""
+def test_adapt_command_keeps_the_cold_protocol_apart(configs, tmp_path, monkeypatch):
+    """Without ``--out`` the warm tables go to reports/, the cold ones to reports/cold/."""
     monkeypatch.chdir(tmp_path)
     common = [
         "adapt",
@@ -409,15 +431,15 @@ def test_adapt_command_keeps_the_stream_protocol_apart(configs, tmp_path, monkey
         "registered",
     ]
 
-    assert main([*common, "--protocol", "stream"]) == 0
+    assert main([*common, "--protocol", "cold"]) == 0
     assert main(common) == 0
 
     reports = tmp_path / "reports"
-    stream = (reports / "stream" / "adaptation.md").read_text(encoding="utf-8")
-    chunks = (reports / "adaptation.md").read_text(encoding="utf-8")
-    assert "| Протокол | весь датасет через поток" in stream
-    assert "| Протокол | обучающие дни" in chunks
-    assert (reports / "stream" / "adaptation_models.csv").exists()
+    cold = (reports / "cold" / "adaptation.md").read_text(encoding="utf-8")
+    warm = (reports / "adaptation.md").read_text(encoding="utf-8")
+    assert "| Протокол | сервис запускается" in cold
+    assert "| Протокол | сервис работает с первого события" in warm
+    assert (reports / "cold" / "adaptation_models.csv").exists()
 
 
 def test_adapt_command_explains_an_unknown_drift(configs, tmp_path, capsys):
