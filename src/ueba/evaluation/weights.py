@@ -25,18 +25,6 @@ SAMPLES = (
 CHUNK = 64  # combinations scored at once: the whole grid would take too much memory
 
 
-def weight_grid(step: float) -> list[RiskWeights]:
-    """Every combination of weights that are multiples of ``step`` and sum to 1."""
-    count = round(1 / step)
-    grid = []
-    for context in range(count + 1):
-        for behavioural in range(count + 1 - context):
-            ml = count - context - behavioural
-            weights = [round(index * step, 6) for index in (context, behavioural, ml)]
-            grid.append(RiskWeights(*weights))
-    return grid
-
-
 @dataclass(frozen=True, slots=True)
 class WeightRow:
     weights: RiskWeights

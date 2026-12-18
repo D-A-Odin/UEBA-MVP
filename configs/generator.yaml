@@ -94,3 +94,14 @@ attacks: # sequences of events, label = attack; counts are instances per period
     exports: [1, 2]
     export_bytes: [100000000, 2000000000]
     night_share: 0.0 # an insider works under cover of the working day
+
+# Concept drift (stage 5): from that day on a share of the people work from a new
+# address range and/or start their day later, while the profiles stay as they were.
+# Off unless a day is set. configs/adaptation.yaml names the drifts of the study.
+# drift:
+#   day: 8 # the first day of the change, counted from 1
+#   moved_share: 0.30 # the share of people who move to new_office
+#   new_office: ["10.99.0.0/24"]
+#   external: false # true: the range is missing from the network inventory as well
+#   shifted_share: 0.20 # the share of people whose working day starts shift_hours later
+#   shift_hours: 4

@@ -13,6 +13,7 @@ from ueba.domain.events import Label, SecurityEvent
 from ueba.generator.attacks import Schedule, generate_anomalies, generate_attacks
 from ueba.generator.behaviour import normal_events
 from ueba.generator.config import GeneratorConfig
+from ueba.generator.drift import UserDrift, assign_drift
 from ueba.generator.events import materialize
 from ueba.generator.org import build_organisation
 
@@ -25,6 +26,7 @@ SUMMARY_FILE = "summary.json"
 class Dataset:
     events: list[SecurityEvent]
     baseline: dict[str, Any]
+    drift: dict[str, Any] | None = None  # what changed and for whom; None without drift
 
 
 def build_dataset(config: GeneratorConfig, seed: int | None = None) -> Dataset:
@@ -33,23 +35,37 @@ def build_dataset(config: GeneratorConfig, seed: int | None = None) -> Dataset:
     rng = Random(seed)
     org = build_organisation(config.organisation, config.behaviour, rng)
     humans = [user for user in org.users.values() if not user.is_service_account]
+    drifts = assign_drift(org.users.values(), config.drift, config.period, rng)
 
     drafts = [
         draft
         for user in org.users.values()
         for draft in normal_events(
-            user, config.behaviour, config.period, config.organisation.networks, rng
+            user,
+            config.behaviour,
+            config.period,
+            config.organisation.networks,
+            rng,
+            drifts.get(user.user_id),
         )
     ]
     schedule: Schedule = {}
     drafts += generate_anomalies(config.anomalies, org, humans, config.period, rng, schedule)
     drafts += generate_attacks(config.attacks, org, humans, config.period, rng, schedule)
-    return Dataset(materialize(drafts), baseline=_baseline(config, org, seed))
+    return Dataset(
+        materialize(drafts),
+        baseline=_baseline(config, org, seed),
+        drift=_drift_summary(drifts),
+    )
 
 
 def _baseline(config: GeneratorConfig, org: Any, seed: int) -> dict[str, Any]:
     """What a detector knows before the stream starts: profiles and the environment."""
     networks = config.organisation.networks
+    drift = config.drift
+    # A range that is in the inventory is corporate from the start, even though
+    # nobody has worked from it yet.
+    known_move = drift.day and drift.moved_share and not drift.external
     return {
         "generated_by": "ueba-generator",
         "seed": seed,
@@ -58,11 +74,24 @@ def _baseline(config: GeneratorConfig, org: Any, seed: int) -> dict[str, Any]:
             "end": config.period.end.isoformat(),
         },
         "networks": {
-            name: list(getattr(networks, name))
-            for name in ("office", "vpn", "services", "external")
+            "office": list(networks.office) + (list(drift.new_office) if known_move else []),
+            "vpn": list(networks.vpn),
+            "services": list(networks.services),
+            "external": list(networks.external),
         },
         "sensitive_resources": list(org.sensitive_resources),
         "users": {user_id: user.profile.to_dict() for user_id, user in org.users.items()},
+    }
+
+
+def _drift_summary(drifts: dict[str, UserDrift]) -> dict[str, Any] | None:
+    """The drift for the summary file: ground truth, never shown to the detector."""
+    if not drifts:
+        return None
+    return {
+        "day": min(drift.day for drift in drifts.values()).isoformat(),
+        "moved_users": sorted(user_id for user_id, drift in drifts.items() if drift.new_office_ip),
+        "shifted_users": sorted(user_id for user_id, drift in drifts.items() if drift.shift_hours),
     }
 
 
@@ -87,6 +116,7 @@ def summarize(dataset: Dataset) -> dict[str, Any]:
             "events": dict(Counter(event.attack_type for event in attacks)),
         },
         "anomalies": {"events": dict(Counter(event.scenario_id for event in anomalies))},
+        "drift": dataset.drift,
     }
 
 
@@ -111,6 +141,14 @@ def format_summary(summary: dict[str, Any]) -> str:
             f"Event types: {types}",
             f"Attack scenarios: {attacks or 'none'}",
             f"Anomalies: {anomalies or 'none'}",
+            *(
+                [
+                    f"Drift from {drift['day']}: {len(drift['moved_users'])} users move,"
+                    f" {len(drift['shifted_users'])} change hours"
+                ]
+                if (drift := summary.get("drift"))
+                else []
+            ),
         ]
     )
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ueba.domain.events import Label
-from ueba.pipeline.runner import ScoredRun
+from ueba.pipeline.runner import ScoredRun, StreamRun
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +62,7 @@ def is_positive(label: Label, positive_class: str) -> bool:
     return label is Label.ATTACK
 
 
-def collect(run: ScoredRun, seed: int, positive_class: str) -> Scored:
+def collect(run: ScoredRun | StreamRun, seed: int, positive_class: str) -> Scored:
     """Reduce a scoring run to arrays."""
     if not run.scored:
         raise ValueError("nothing to evaluate: the run scored no events")

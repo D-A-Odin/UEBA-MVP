@@ -13,11 +13,11 @@ from ueba.evaluation.config import EvaluationConfig, PerformanceConfig
 from ueba.evaluation.experiment import Evaluation, at_threshold, evaluate, score_seed
 from ueba.evaluation.report import write_report
 from ueba.evaluation.scored import collect
-from ueba.evaluation.weights import search_weights, weight_grid
+from ueba.evaluation.weights import search_weights
 from ueba.generator.config import GeneratorConfig
 from ueba.generator.timeline import build_dataset, write_dataset
 from ueba.pipeline.risk.config import RiskConfig
-from ueba.pipeline.risk.model import RiskWeights
+from ueba.pipeline.risk.model import RiskWeights, weight_grid
 from ueba.pipeline.runner import score_file
 
 ROOT = Path(__file__).resolve().parents[1]

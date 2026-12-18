@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
@@ -242,6 +243,42 @@ class AttacksConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class DriftConfig:
+    """A change in the organisation that the baseline never learns of.
+
+    day: the first day of the change, counted from 1; 0 switches the drift off.
+    moved_share: the share of people who work from a new address range from that day on.
+    new_office: the range they move to. Their profiles keep the old addresses.
+    external: the range is missing from the network inventory as well, so the
+        detector takes it for an outside address.
+    shifted_share: the share of people whose working day starts ``shift_hours`` later.
+    """
+
+    day: int = 0
+    moved_share: float = 0.0
+    new_office: tuple[str, ...] = ()
+    external: bool = False
+    shifted_share: float = 0.0
+    shift_hours: int = 0
+
+    def __post_init__(self) -> None:
+        for name in ("moved_share", "shifted_share"):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                raise ValueError(f"drift.{name} must be in [0, 1], got {getattr(self, name)}")
+        if self.day < 0:
+            raise ValueError(f"drift.day must be non-negative, got {self.day}")
+        for cidr in self.new_office:
+            ipaddress.ip_network(cidr)  # raises ValueError for a malformed range
+        if not 0 <= self.shift_hours <= 12:
+            raise ValueError(f"drift.shift_hours must be in [0, 12], got {self.shift_hours}")
+        if self.day:
+            if self.moved_share and not self.new_office:
+                raise ValueError("drift.new_office must name the range people move to")
+            if not self.moved_share and not self.shifted_share:
+                raise ValueError("drift needs moved_share or shifted_share")
+
+
+@dataclass(frozen=True, slots=True)
 class GeneratorConfig:
     seed: int
     period: PeriodConfig
@@ -249,6 +286,7 @@ class GeneratorConfig:
     behaviour: BehaviourConfig
     anomalies: AnomaliesConfig
     attacks: AttacksConfig
+    drift: DriftConfig = DriftConfig()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> GeneratorConfig:
@@ -268,6 +306,7 @@ class GeneratorConfig:
                 "behaviour": build_section(BehaviourConfig, data.get("behaviour", {})),
                 "anomalies": build_section(AnomaliesConfig, data.get("anomalies", {})),
                 "attacks": AttacksConfig.from_dict(data.get("attacks", {})),
+                "drift": build_section(DriftConfig, data.get("drift", {})),
             },
         )
 

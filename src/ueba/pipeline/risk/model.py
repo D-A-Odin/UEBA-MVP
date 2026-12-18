@@ -11,6 +11,7 @@ from ueba.domain.events import SecurityEvent
 from ..features import Features
 
 COMPONENTS = ("context", "behavioural", "ml")
+GRID_STEP = 0.05  # of the grid of weights the adaptive model searches
 
 #: A factor weaker than this is treated as absent, so that explanations list only
 #: what really fired.
@@ -58,6 +59,18 @@ class RiskWeights:
             behavioural=float(data["behavioural"]),
             ml=float(data["ml"]),
         )
+
+
+def weight_grid(step: float = GRID_STEP) -> list[RiskWeights]:
+    """Every combination of weights that are multiples of ``step`` and sum to 1."""
+    count = round(1 / step)
+    grid = []
+    for context in range(count + 1):
+        for behavioural in range(count + 1 - context):
+            ml = count - context - behavioural
+            weights = [round(index * step, 6) for index in (context, behavioural, ml)]
+            grid.append(RiskWeights(*weights))
+    return grid
 
 
 @dataclass(frozen=True, slots=True)

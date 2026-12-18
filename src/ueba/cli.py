@@ -21,6 +21,7 @@ DEFAULT_ENRICHED = "data/enriched.jsonl"
 DEFAULT_RISK_CONFIG = "configs/risk_model.yaml"
 DEFAULT_SCORED = "data/scored.jsonl"
 DEFAULT_EVALUATION_CONFIG = "configs/evaluation.yaml"
+DEFAULT_STUDY_CONFIG = "configs/adaptation.yaml"
 DEFAULT_REPORTS = "reports"
 
 
@@ -126,6 +127,59 @@ def _evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _adapt(args: argparse.Namespace) -> int:
+    try:
+        from ueba.evaluation.drift import StudyConfig, study
+        from ueba.evaluation.drift_report import write_study
+        from ueba.pipeline.risk.config import RiskConfig
+    except ImportError as exc:
+        print(
+            f'Missing dependency: {exc.name}. Run: pip install -e ".[ml,plotting]"', file=sys.stderr
+        )
+        return 2
+    try:
+        config = StudyConfig.load(args.config)
+        risk = RiskConfig.load(args.risk_config)
+        generator = GeneratorConfig.load(args.generator)
+    except FileNotFoundError as exc:
+        print(f"File not found: {exc.filename}. Check the paths of the configs.", file=sys.stderr)
+        return 2
+    if args.seeds:  # a quick run: no holdout seeds to check against
+        config = replace(config, seeds=tuple(args.seeds), holdout_seeds=())
+    if args.drifts:
+        chosen = tuple((name, drift) for name, drift in config.drifts if name in args.drifts)
+        if not chosen:
+            known = ", ".join(name for name, _ in config.drifts)
+            print(
+                f"No such drift in {args.config}: {args.drifts}; it names {known}", file=sys.stderr
+            )
+            return 2
+        config = replace(config, drifts=chosen)
+
+    def progress(message: str) -> None:
+        print(message, file=sys.stderr, flush=True)
+
+    result = study(config, risk, generator, progress=progress)
+    written = write_study(result, args.out)
+    print(f"Report written to {written[0]} ({len(written)} files)")
+    for scenario in result.scenarios:
+        print(f"Drift {scenario.name!r}: false alarms on ordinary events per seed")
+        for spec in result.models:
+            before, after = scenario.before[spec.name], scenario.after[spec.name]
+            print(
+                f"  {spec.name:17} before {before.normal_alarms.mean:5.1f}  "
+                f"after {after.normal_alarms.mean:6.1f}  "
+                f"scenarios found {after.detection.mean:.1%}"
+            )
+        ceiling = scenario.ceiling
+        best = ceiling.weights
+        print(
+            f"  best fixed weights with hindsight ({best.context:g}, {best.behavioural:g}, "
+            f"{best.ml:g}): {ceiling.alarms / len(config.seeds):.1f}"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ueba",
@@ -205,6 +259,41 @@ def build_parser() -> argparse.ArgumentParser:
         "--out", default=DEFAULT_REPORTS, help=f"output directory (default: {DEFAULT_REPORTS}/)"
     )
     evaluate.set_defaults(handler=_evaluate)
+
+    adapt = commands.add_parser(
+        "adapt", help="compare the static and the adaptive models on datasets with drift"
+    )
+    adapt.add_argument(
+        "--config",
+        default=DEFAULT_STUDY_CONFIG,
+        help=f"study config (default: {DEFAULT_STUDY_CONFIG})",
+    )
+    adapt.add_argument(
+        "--risk-config",
+        default=DEFAULT_RISK_CONFIG,
+        help=f"risk model under test (default: {DEFAULT_RISK_CONFIG})",
+    )
+    adapt.add_argument(
+        "--generator",
+        default=DEFAULT_CONFIG,
+        help=f"generator config (default: {DEFAULT_CONFIG})",
+    )
+    adapt.add_argument(
+        "--seeds",
+        type=int,
+        nargs="+",
+        help="run only these seeds, without holdout seeds (a quick run)",
+    )
+    adapt.add_argument(
+        "--drifts",
+        nargs="+",
+        metavar="NAME",
+        help="run only the drift scenarios with these names",
+    )
+    adapt.add_argument(
+        "--out", default=DEFAULT_REPORTS, help=f"output directory (default: {DEFAULT_REPORTS}/)"
+    )
+    adapt.set_defaults(handler=_adapt)
     return parser
 
 

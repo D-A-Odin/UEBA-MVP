@@ -1,0 +1,33 @@
+# The adaptive model against the static one when the organisation changes.
+#
+# Every seed gets a dataset with the drift of each scenario, generated from
+# configs/generator.yaml and scored chunk by chunk with configs/risk_model.yaml:
+# the way a live service works, with the labels arriving a day late. The report
+# goes to reports/adaptation.md.
+
+seeds: [42, 1, 2, 3, 5] # the conclusions are drawn from these
+holdout_seeds: [23, 29, 31] # they only check the conclusions
+
+feedback_delay_hours: 24 # the labels arrive a day late: they stand for the confirmations of an analyst
+window_events: 2000 # how much feedback one update looks at
+
+drifts: # the changes the organisation goes through, a week into a fortnight
+  registered: # a new office range: in the network inventory, but in nobody's profile
+    day: 8
+    moved_share: 0.30
+    new_office: ["10.99.0.0/24"]
+    external: false
+    shifted_share: 0.20
+    shift_hours: 4
+  unregistered: # the same, but the network inventory has not heard of the range either
+    day: 8
+    moved_share: 0.30
+    new_office: ["10.99.0.0/24"]
+    external: true
+    shifted_share: 0.20
+    shift_hours: 4
+
+alphas: [0.7, 0.8, 0.9] # of w <- alpha * w + (1 - alpha) * D; the thesis names this range
+intervals: [250, 500, 1000] # events of the stream between two updates of the model
+steps: [share, relative, errors] # where the feedback points the weights; share is the formula of the plan
+qualities: [accuracy, precision] # how a component's quality is measured; errors measures none

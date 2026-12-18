@@ -1,11 +1,18 @@
 """Helpers shared by the evaluation tests."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from ueba.evaluation.scored import ScenarioGroup, Scored
+from ueba.generator.config import DriftConfig, GeneratorConfig
+from ueba.pipeline.risk.config import RiskConfig
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def build_scored(
@@ -42,3 +49,36 @@ def build_scored(
 @pytest.fixture
 def make_scored():
     return build_scored
+
+
+@pytest.fixture(scope="session")
+def small_org() -> Callable[..., GeneratorConfig]:
+    """A factory of small organisations with a drift: a run of the pipeline takes seconds.
+
+    A week instead of a fortnight, 20 people instead of 30 and a third of the
+    events; the drift starts on the fourth day. Keyword arguments override it.
+    """
+
+    def build(**drift: object) -> GeneratorConfig:
+        data = yaml.safe_load((ROOT / "configs" / "generator.yaml").read_text(encoding="utf-8"))
+        data["period"]["days"] = 7
+        data["organisation"]["users"] = 20
+        data["behaviour"]["events_per_hour"] = [2, 5]
+        settings: dict = {
+            "day": 4,
+            "moved_share": 0.3,
+            "new_office": ["10.99.0.0/24"],
+            "shifted_share": 0.2,
+            "shift_hours": 4,
+            **drift,
+        }
+        return replace(GeneratorConfig.from_dict(data), drift=DriftConfig(**settings))
+
+    return build
+
+
+@pytest.fixture(scope="session")
+def small_risk() -> RiskConfig:
+    """The shipped model, trained on two days instead of five: a week leaves less time."""
+    risk = RiskConfig.load(ROOT / "configs" / "risk_model.yaml")
+    return replace(risk, ml=replace(risk.ml, training_window_days=2))

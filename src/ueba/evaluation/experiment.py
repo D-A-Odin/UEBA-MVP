@@ -16,7 +16,7 @@ from ueba.generator.timeline import build_dataset
 from ueba.pipeline.baseline import Baseline
 from ueba.pipeline.risk.config import RiskConfig
 from ueba.pipeline.risk.ml import ML_FEATURES
-from ueba.pipeline.risk.model import COMPONENTS
+from ueba.pipeline.risk.model import COMPONENTS, weight_grid
 from ueba.pipeline.runner import RiskPipeline
 
 from .ablation import AblationRow, ablate, component_scores
@@ -34,7 +34,7 @@ from .sweep import (
     sweep,
     sweep_row,
 )
-from .weights import WeightRow, search_weights, weight_grid
+from .weights import WeightRow, search_weights
 
 
 def score_seed(
@@ -205,7 +205,7 @@ def evaluate(
         shipped_weights_row=shipped_row,
         holdout_best_weights=holdout_best,
         performance=timings,
-        environment=_environment(),
+        environment=environment(),
     )
 
 
@@ -293,7 +293,7 @@ def measure_performance(
     return measure(pipeline, lines[len(opening) :], opening, config)
 
 
-def _environment() -> dict[str, str]:
+def environment() -> dict[str, str]:
     return {
         "python": platform.python_version(),
         "system": f"{platform.system()} {platform.release()} {platform.machine()}",

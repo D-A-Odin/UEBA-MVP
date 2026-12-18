@@ -7,6 +7,7 @@ from datetime import time as dtime
 from random import Random
 
 from .config import BehaviourConfig, NetworksConfig, PeriodConfig
+from .drift import UserDrift
 from .events import EventDraft, UserEvents
 from .org import User, random_host
 
@@ -21,11 +22,12 @@ def normal_events(
     period: PeriodConfig,
     networks: NetworksConfig,
     rng: Random,
+    drift: UserDrift | None = None,
 ) -> list[EventDraft]:
     """Everything one user does over the whole period."""
     if user.is_service_account:
         return _service_batches(user, config, period, rng)
-    return _human_sessions(user, config, period, networks, rng)
+    return _human_sessions(user, config, period, networks, rng, drift)
 
 
 def _at(day: date, hour: int, minutes: int = 0) -> datetime:
@@ -37,17 +39,36 @@ def _gap(rng: Random, events_per_hour: float) -> int:
     return max(1, round(rng.expovariate(events_per_hour / 3600)))
 
 
+def _shifted(user: User, hours: int) -> tuple[int, int, int]:
+    """Working hours and the re-login hour moved ``hours`` later.
+
+    The day still ends before midnight.
+    """
+    start, end = user.profile.work_hours
+    start, end = min(start + hours, 21), min(end + hours, 23)
+    return start, end, min(user.relogin_hour + hours, end - 1)
+
+
 def _human_sessions(
     user: User,
     config: BehaviourConfig,
     period: PeriodConfig,
     networks: NetworksConfig,
     rng: Random,
+    drift: UserDrift | None = None,
 ) -> list[EventDraft]:
     events = UserEvents(user.user_id)
-    start_hour, end_hour = user.profile.work_hours
     drafts: list[EventDraft] = []
     for day in period.dates:
+        changed = drift is not None and day >= drift.day
+        if changed and drift.shift_hours:
+            start_hour, end_hour, relogin_hour = _shifted(user, drift.shift_hours)
+        else:
+            start_hour, end_hour = user.profile.work_hours
+            relogin_hour = user.relogin_hour
+        # From the day of the move, office sessions come from the new address only;
+        # VPN sessions are what they were. The profile never hears of either change.
+        office = (drift.new_office_ip,) if changed and drift.new_office_ip else user.office_ips
         weekday = day.weekday()
         if weekday >= SATURDAY and rng.random() >= config.weekend_work_rate:
             continue
@@ -59,10 +80,10 @@ def _human_sessions(
         else:  # a short weekend session in the middle of the day
             opens = _at(day, rng.randint(*WEEKEND_START), rng.randint(0, 59))
             closes = opens + timedelta(hours=rng.randint(1, 3))
-        ip_address, device_id = _session_source(user, config, networks, rng)
+        ip_address, device_id = _session_source(user, config, networks, rng, office)
         drafts += _login(events, ip_address, device_id, opens, config, rng)
         if weekday < SATURDAY and rng.random() < config.relogin_rate:
-            lunch = _at(day, user.relogin_hour, rng.randint(0, 59))
+            lunch = _at(day, relogin_hour, rng.randint(0, 59))
             drafts += _login(events, ip_address, device_id, lunch, config, rng)
         clock = opens + timedelta(seconds=rng.randint(60, 900))
         while True:
@@ -74,7 +95,11 @@ def _human_sessions(
 
 
 def _session_source(
-    user: User, config: BehaviourConfig, networks: NetworksConfig, rng: Random
+    user: User,
+    config: BehaviourConfig,
+    networks: NetworksConfig,
+    rng: Random,
+    office: tuple[str, ...] | None = None,
 ) -> tuple[str, str]:
     """Where the user connects from for the whole session: office or VPN, one of their devices.
 
@@ -83,7 +108,7 @@ def _session_source(
     realistic source of "new address" events in perfectly normal traffic.
     """
     if rng.random() < config.office_login_share:
-        ip_address = rng.choice(user.office_ips)
+        ip_address = rng.choice(user.office_ips if office is None else office)
     elif user.vpn_ip is None or rng.random() < config.vpn_churn_share:
         ip_address = random_host(rng.choice(networks.vpn), rng)
     else:

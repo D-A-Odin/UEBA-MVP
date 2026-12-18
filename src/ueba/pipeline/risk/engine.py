@@ -24,6 +24,7 @@ class RiskEngine:
     def __init__(self, config: RiskConfig, baseline: Baseline) -> None:
         self._config = config
         self._baseline = baseline
+        self.weights = config.weights  # the adaptive model corrects them as it goes
         self._context = ContextualScorer(config.context)
         self._behavioural = BehaviouralScorer(config.behavioural)
 
@@ -32,7 +33,7 @@ class RiskEngine:
         context, context_factors = self._context.score(item.features, profile.risk_sensitivity)
         behavioural, behavioural_factors = self._behavioural.score(item.features)
 
-        weights = self._config.weights
+        weights = self.weights
         contributions = {
             "context": weights.context * context,
             "behavioural": weights.behavioural * behavioural,

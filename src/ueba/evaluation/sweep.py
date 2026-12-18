@@ -64,6 +64,31 @@ def sweep(
     return [sweep_row(scored, threshold, scores, peaks) for threshold in thresholds]
 
 
+def masked_row(scored: Scored, threshold: float, mask: np.ndarray) -> SweepRow:
+    """One seed at one threshold, over the events that ``mask`` picks.
+
+    A scenario counts as found when one of its events inside the mask alerts.
+    """
+    scores, positive, labels = scored.scores[mask], scored.positive[mask], scored.labels[mask]
+    false = (scores >= threshold) & ~positive
+    # where a picked event of the dataset lies among the picked ones; -1 when not picked
+    place = np.full(scored.events, -1)
+    place[np.flatnonzero(mask)] = np.arange(len(scores))
+    peaks = []
+    for group in scored.groups:
+        rows = place[group.indices]
+        if len(rows := rows[rows >= 0]):
+            peaks.append(scores[rows].max())
+    return SweepRow(
+        seed=scored.seed,
+        threshold=threshold,
+        metrics=metrics_at(scores, positive, threshold),
+        alarms=dict(sorted(Counter(labels[false].tolist()).items())),
+        scenarios_found=int((np.array(peaks) >= threshold).sum()),
+        scenarios_total=len(peaks),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ThresholdSummary:
     """Across the seeds, at one threshold."""

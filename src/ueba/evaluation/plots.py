@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import matplotlib
@@ -13,7 +13,10 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from sklearn.metrics import precision_recall_curve, roc_curve  # noqa: E402
 
+from ueba.pipeline.risk.model import RiskWeights  # noqa: E402
+
 from .ablation import AblationRow  # noqa: E402
+from .drift import DailyPoint  # noqa: E402
 from .performance import Latency  # noqa: E402
 from .scored import Scored  # noqa: E402
 from .sweep import ThresholdSummary  # noqa: E402
@@ -24,6 +27,13 @@ LABELS = {"normal": "Обычные события", "anomaly": "Аномали�
 COLORS = {"normal": "#2a9d8f", "anomaly": "#e9c46a", "attack": "#e76f51"}
 SHIPPED, RECOMMENDED, HOLDOUT = "#6c757d", "#1d3557", "#c9184a"
 STAGES = {"ml": "ML-модель", "pipeline": "Весь конвейер"}
+PALETTE = ("#6c757d", "#c9184a", "#f4a261", "#e76f51", "#2a9d8f", "#8ecae6", "#1d3557")
+COMPONENTS = {"context": "#e76f51", "behavioural": "#2a9d8f", "ml": "#457b9d"}
+COMPONENT_LABELS = {
+    "context": "Вес контекста (C)",
+    "behavioural": "Вес поведения (B)",
+    "ml": "Вес ML (M)",
+}
 
 plt.rcParams.update({"font.family": "DejaVu Sans", "axes.unicode_minus": False, "font.size": 10})
 
@@ -263,4 +273,71 @@ def throughput(rows: Sequence[Latency], path: Path) -> None:
     ax.set(xscale="log", yscale="log", xlabel="Размер пакета, событий", ylabel="Событий в секунду")
     ax.legend()
     ax.grid(alpha=0.3, which="both")
+    _save(fig, path)
+
+
+def drift_alarms(
+    daily: Sequence[DailyPoint],
+    names: Sequence[str],
+    titles: Mapping[str, str],
+    drift_day: int,
+    seeds: int,
+    path: Path,
+) -> None:
+    """False alarms on ordinary events day by day, for every model: the mean over the seeds."""
+    fig, ax = plt.subplots(figsize=(9, 4.5))
+    for index, name in enumerate(names):
+        ax.plot(
+            [point.day for point in daily],
+            [point.alarms[name] / seeds for point in daily],
+            marker="o",
+            markersize=4,
+            color=PALETTE[index % len(PALETTE)],
+            label=titles[name],
+        )
+    ax.axvline(
+        drift_day - 0.5, color="#1d3557", linestyle="--", linewidth=1, label="День изменения"
+    )
+    ax.set(
+        xlabel="День периода",
+        ylabel="Ложные тревоги на обычных событиях за день",
+        xticks=[point.day for point in daily],
+        ylim=(0, None),
+    )
+    ax.legend(loc="upper left", fontsize=9)
+    ax.grid(alpha=0.3)
+    _save(fig, path)
+
+
+def adaptive_weights(
+    curves: Sequence[tuple[str, Sequence[tuple[float, RiskWeights]]]],
+    initial: RiskWeights,
+    drift_day: int,
+    days: int,
+    path: Path,
+) -> None:
+    """The weights over the days for every way to adapt them.
+
+    A panel per way. Every point is one correction averaged over the seeds; the
+    dotted lines are the weights the model started with.
+    """
+    fig, axes = plt.subplots(
+        1, len(curves), figsize=(5.2 * len(curves), 4), sharey=True, squeeze=False
+    )
+    for ax, (title, points) in zip(axes[0], curves, strict=True):
+        for part, color in COMPONENTS.items():
+            ax.plot(
+                [day for day, _ in points],
+                [getattr(weights, part) for _, weights in points],
+                marker="o",
+                markersize=3,
+                color=color,
+                label=COMPONENT_LABELS[part],
+            )
+            ax.axhline(getattr(initial, part), color=color, linestyle=":", linewidth=1)
+        ax.axvline(drift_day - 0.5, color="#1d3557", linestyle="--", linewidth=1)
+        ax.set(title=title, xlabel="День периода", ylim=(0, 1), xticks=range(1, days + 1, 2))
+        ax.grid(alpha=0.3)
+    axes[0][0].set_ylabel("Вес")
+    axes[0][0].legend(loc="upper right", fontsize=9)
     _save(fig, path)

@@ -14,7 +14,9 @@ from ueba.domain.events import Label
 from .baseline import Baseline
 from .enrich import Enricher, raw_lines, write_jsonl
 from .features import EnrichedEvent
+from .learning import ProfileChange, ProfileLearner, ProfileLearningConfig
 from .normalize import ParseReport
+from .risk.adaptation import AdaptationConfig, WeightAdaptor, WeightUpdate
 from .risk.config import RiskConfig
 from .risk.engine import RiskEngine
 from .risk.ml import IsolationForestScorer, Scorer, SilentScorer, TrainableScorer
@@ -26,6 +28,20 @@ class ScoredRun:
     scored: list[ScoredEvent]
     training: dict[str, Any]
     report: ParseReport
+
+
+DEFAULT_CHUNK = 500  # events between two updates of the model
+
+
+@dataclass(slots=True)
+class StreamRun:
+    """A run the way a live service works: chunk by chunk, with the model adapting."""
+
+    scored: list[ScoredEvent]
+    training: dict[str, Any]
+    report: ParseReport
+    weights: list[WeightUpdate]
+    profiles: list[ProfileChange]
 
 
 class RiskPipeline:
@@ -98,6 +114,90 @@ class RiskPipeline:
         items = [item for line in lines if (item := self.enricher.process_line(line)) is not None]
         training = self.train(items)
         return ScoredRun(self.score_items(items), training, self.report)
+
+    def process_stream(
+        self,
+        lines: Iterable[str | bytes],
+        *,
+        adaptation: AdaptationConfig | None = None,
+        learning: ProfileLearningConfig | None = None,
+        chunk: int = DEFAULT_CHUNK,
+    ) -> StreamRun:
+        """Score the way a live service does: in chunks, with the model adapting between them.
+
+        The opening days go as one batch: they train the ML model. The rest is
+        enriched and scored chunk by chunk, so that a profile learned after one
+        chunk is what the next one is judged against. After every chunk the
+        weights and the profiles take the feedback that has arrived by then.
+        The pipeline is left as it was found.
+        """
+        if chunk < 1:
+            raise ValueError("the chunk must hold at least one event")
+        lines = list(lines)
+        initial = self.engine.weights
+        scored, training, position = self._opening(lines)
+        adaptor = WeightAdaptor(adaptation, initial, self.config.threshold) if adaptation else None
+        learner = ProfileLearner(self.baseline, learning) if learning else None
+        while position < len(lines):
+            items, position = self._next(lines, position, chunk)
+            for item, assessment in zip(items, self.score_items(items), strict=True):
+                if adaptor is not None:
+                    adaptor.observe(
+                        item.event,
+                        assessment.risk.context,
+                        assessment.risk.behavioural,
+                        assessment.risk.ml,
+                    )
+                if learner is not None:
+                    learner.observe(item.event)
+                scored.append(assessment)
+            if items:
+                now = items[-1].event.timestamp
+                if adaptor is not None and (weights := adaptor.update(now)) is not None:
+                    self.engine.weights = weights
+                if learner is not None:
+                    learner.update(now)
+        if learner is not None:
+            learner.restore()
+        self.engine.weights = initial
+        return StreamRun(
+            scored,
+            training,
+            self.report,
+            adaptor.history if adaptor is not None else [],
+            learner.history if learner is not None else [],
+        )
+
+    def _opening(self, lines: list[str | bytes]) -> tuple[list[ScoredEvent], dict[str, Any], int]:
+        """Score the opening days as one batch: they train the ML model."""
+        head: list[EnrichedEvent] = []
+        position = 0
+        start = end = None
+        while position < len(lines):
+            item = self.enricher.process_line(lines[position])
+            position += 1
+            if item is None:
+                continue
+            head.append(item)
+            if start is None:
+                start = item.event.timestamp
+                end = start + timedelta(days=self.config.ml.training_window_days)
+            elif item.event.timestamp >= end:
+                break
+        training = self.train(head)
+        return self.score_items(head), training, position
+
+    def _next(
+        self, lines: list[str | bytes], position: int, size: int
+    ) -> tuple[list[EnrichedEvent], int]:
+        """Enrich up to ``size`` valid events from ``position``."""
+        items: list[EnrichedEvent] = []
+        while position < len(lines) and len(items) < size:
+            item = self.enricher.process_line(lines[position])
+            position += 1
+            if item is not None:
+                items.append(item)
+        return items, position
 
 
 def alert_counts(scored: Iterable[ScoredEvent]) -> dict[str, dict[str, int]]:
